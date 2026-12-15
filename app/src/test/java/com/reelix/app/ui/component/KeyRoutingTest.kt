@@ -538,4 +538,20 @@ class KeyRoutingTest {
         assertEquals(0, KeyRouting.exitConfirmDialogMove(focusedIndex = 1, left = true, right = false))
         assertEquals(1, KeyRouting.exitConfirmDialogMove(focusedIndex = 1, left = false, right = true))
     }
+
+    @Test
+    fun `一级页面在子项按 BACK 先回到顶部导航栏，已在导航栏按 BACK 才弹退出确认`() {
+        assertEquals(
+            KeyRouting.RootBackAction.PAGE_HANDLED,
+            KeyRouting.rootBack(pageHandled = true, topBarFocused = false),
+        )
+        assertEquals(
+            KeyRouting.RootBackAction.FOCUS_TOP_BAR,
+            KeyRouting.rootBack(pageHandled = false, topBarFocused = false),
+        )
+        assertEquals(
+            KeyRouting.RootBackAction.SHOW_EXIT_CONFIRM,
+            KeyRouting.rootBack(pageHandled = false, topBarFocused = true),
+        )
+    }
 }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
 import com.reelix.app.data.model.MediaDetail
 import com.reelix.app.data.model.MediaItem
 import com.reelix.app.data.source.CategoryContent
@@ -16,6 +17,9 @@ import com.reelix.app.data.source.online.OnlineSiteSnapshot
 import com.reelix.app.ui.screen.search.OnlineSearchUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +59,18 @@ data class OnlineBrowseState(
     val stateSawReady: Boolean = false,
     /** 递增时强制跳过内存复用集、重新取网络 */
     val cacheTick: Int = 0,
+    /** 当前分类已加载到的页码（仅第 1 页写磁盘，第 2 页起保留在内存） */
+    val categoryPage: Int = 1,
+    /** 焦点已触及的目标页码（后台最多追到这一页就停） */
+    val categoryTargetPage: Int = 1,
+    /** 第 1 页条数（用于按焦点下标估算目标页码） */
+    val categoryPageSizeHint: Int = 0,
+    /** 当前分类是否还可继续触底翻页 */
+    val categoryHasMore: Boolean = false,
+    /** 是否正在请求下一页分类内容 */
+    val loadingMore: Boolean = false,
+    /** 严格从上往下已解锁展示的图片数量（未解锁前下方卡片不抢先下载图片） */
+    val categoryUnlockedImages: Int = 0,
 )
 
 data class OnlineDetailState(
@@ -95,6 +111,8 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
     private var homeJob: Job? = null
     private var homeJobSiteKey: String = ""
     private var categoryJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private var imagePrefetchJob: Job? = null
 
     // 内存复用集：本进程内已经取过的站点/分类，返回 tab 时不重复请求
     private val homeFetchedSites = mutableSetOf<String>()
@@ -144,6 +162,12 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
                     categoryId = categoryId,
                     category = category,
                     categorySiteKey = categorySiteKey,
+                    categoryPage = 1,
+                    categoryTargetPage = 1,
+                    categoryPageSizeHint = category?.items?.size ?: 0,
+                    categoryHasMore = category?.let(::initialCategoryHasMore) ?: false,
+                    loadingMore = false,
+                    categoryUnlockedImages = 0,
                     cacheTick = it.cacheTick + 1,
                 )
             }
@@ -235,6 +259,8 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
         val forced = cur.cacheTick != cacheTickSeen
         if (forced) {
             cacheTickSeen = cur.cacheTick
+            loadMoreJob?.cancel()
+            imagePrefetchJob?.cancel()
             homeFetchedSites.clear()
             categoryFetched.clear()
         }
@@ -259,6 +285,12 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
                     categoryId = storedCategory,
                     category = storedCategoryContent,
                     categorySiteKey = if (storedCategoryContent != null) siteKey else it.categorySiteKey,
+                    categoryPage = 1,
+                    categoryTargetPage = 1,
+                    categoryPageSizeHint = storedCategoryContent?.items?.size ?: 0,
+                    categoryHasMore = storedCategoryContent?.let(::initialCategoryHasMore) ?: false,
+                    loadingMore = false,
+                    categoryUnlockedImages = 0,
                     error = null,
                 )
             }
@@ -355,19 +387,51 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
         if (categoryForced) categoryTickSeen = cur.cacheTick
 
         if (!categoryForced && categoryKey in categoryFetched) {
-            categoryCached?.let { _browse.update { s -> s.copy(category = it.data) } }
+            val keepMemoryPages = cur.category != null && cur.categorySiteKey == siteKey && cur.categoryId == catId
+            if (!keepMemoryPages && categoryCached != null) {
+                imagePrefetchJob?.cancel()
+                _browse.update { s ->
+                    s.copy(
+                        category = categoryCached.data,
+                        categorySiteKey = siteKey,
+                        categoryPage = 1,
+                        categoryTargetPage = 1,
+                        categoryPageSizeHint = categoryCached.data.items.size,
+                        categoryHasMore = initialCategoryHasMore(categoryCached.data),
+                        loadingMore = false,
+                        categoryUnlockedImages = 0,
+                    )
+                }
+            }
             _browse.update { it.copy(contentLoading = false) }
+            ensureSequentialImagePrefetch(siteKey, catId)
             return
         }
 
         if (categoryCached != null) {
-            _browse.update { it.copy(category = categoryCached.data, fromCache = true, contentLoading = false) }
+            imagePrefetchJob?.cancel()
+            _browse.update {
+                it.copy(
+                    category = categoryCached.data,
+                    categorySiteKey = siteKey,
+                    categoryPage = 1,
+                    categoryTargetPage = 1,
+                    categoryPageSizeHint = categoryCached.data.items.size,
+                    categoryHasMore = initialCategoryHasMore(categoryCached.data),
+                    loadingMore = false,
+                    categoryUnlockedImages = 0,
+                    fromCache = true,
+                    contentLoading = false,
+                )
+            }
+            ensureSequentialImagePrefetch(siteKey, catId)
         } else {
-            _browse.update { it.copy(contentLoading = true) }
+            _browse.update { it.copy(contentLoading = true, loadingMore = false) }
         }
 
         val spider = sourceManager.find(siteKey)?.spider ?: return
         categoryJob?.cancel()
+        loadMoreJob?.cancel()
         categoryJob = viewModelScope.launch {
             try {
                 val fresh = runCatching { spider.category(catId) }.getOrNull()
@@ -376,8 +440,25 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { onlineCache.putCategory(siteKey, catId, fresh) }
                 }
                 // 避免把已离开分类的响应覆盖当前显示
-                if (fresh != null && _browse.value.categoryId == catId) {
-                    _browse.update { it.copy(category = fresh) }
+                if (fresh != null && _browse.value.categoryId == catId && _browse.value.siteKey == siteKey) {
+                    val hasMore = initialCategoryHasMore(fresh)
+                    val initialTarget = if (hasMore) 2 else 1
+                    imagePrefetchJob?.cancel()
+                    _browse.update {
+                        it.copy(
+                            category = fresh,
+                            categorySiteKey = siteKey,
+                            categoryPage = 1,
+                            categoryTargetPage = initialTarget,
+                            categoryPageSizeHint = fresh.items.size,
+                            categoryHasMore = hasMore,
+                            loadingMore = false,
+                            categoryUnlockedImages = 0,
+                        )
+                    }
+                    ensureSequentialImagePrefetch(siteKey, catId)
+                    // 第 1 页就绪后后台静默预拉第 2 页，日常浏览几乎零等待。
+                    if (hasMore) startCategoryCatchUp(siteKey, catId)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -385,6 +466,142 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w("OnlineVM", "分类刷新失败，保留快照: ${e.message}")
             } finally {
                 _browse.update { it.copy(contentLoading = false) }
+            }
+        }
+    }
+
+    /** 焦点推进到 [targetPage] 时按需追页；只追到焦点所在页，不提前拉更后面的页，也不写磁盘缓存。 */
+    fun requestCategoryPage(targetPage: Int) {
+        val cur = _browse.value
+        val catId = cur.categoryId ?: return
+        val siteKey = cur.siteKey.ifBlank {
+            cur.cachedSiteKeys.getOrNull(cur.siteIndex.coerceAtLeast(0))?.key.orEmpty()
+        }
+        val existing = cur.category ?: return
+        if (siteKey.isBlank() || !cur.categoryHasMore || cur.contentLoading) return
+
+        val clampedTarget = maxOf(cur.categoryTargetPage, targetPage).coerceAtMost(ONLINE_CATEGORY_MAX_PAGES)
+        if (existing.items.size >= ONLINE_CATEGORY_MAX_ITEMS || cur.categoryPage >= ONLINE_CATEGORY_MAX_PAGES) {
+            _browse.update { it.copy(categoryHasMore = false, loadingMore = false) }
+            return
+        }
+        if (clampedTarget != cur.categoryTargetPage) {
+            _browse.update { it.copy(categoryTargetPage = clampedTarget) }
+        }
+        if (cur.categoryPage < clampedTarget) {
+            startCategoryCatchUp(siteKey, catId)
+        }
+    }
+
+    private fun startCategoryCatchUp(siteKey: String, catId: String) {
+        if (loadMoreJob?.isActive == true) return
+        val spider = sourceManager.find(siteKey)?.spider ?: return
+        loadMoreJob = viewModelScope.launch {
+            try {
+                while (true) {
+                    val latest = _browse.value
+                    if (latest.siteKey != siteKey || latest.categoryId != catId) return@launch
+                    val base = latest.category ?: return@launch
+                    if (!latest.categoryHasMore || latest.categoryPage >= latest.categoryTargetPage) {
+                        _browse.update { it.copy(loadingMore = false) }
+                        return@launch
+                    }
+                    if (base.items.size >= ONLINE_CATEGORY_MAX_ITEMS || latest.categoryPage >= ONLINE_CATEGORY_MAX_PAGES) {
+                        _browse.update { it.copy(categoryHasMore = false, loadingMore = false) }
+                        return@launch
+                    }
+
+                    val nextPage = latest.categoryPage + 1
+                    _browse.update { it.copy(loadingMore = true) }
+                    val incoming = runCatching { spider.category(catId, page = nextPage) }.getOrNull()
+                    val after = _browse.value
+                    if (after.siteKey != siteKey || after.categoryId != catId) return@launch
+                    if (incoming == null) {
+                        _browse.update { it.copy(loadingMore = false) }
+                        return@launch
+                    }
+                    val currentBase = after.category ?: base
+                    val merged = mergeCategoryPage(currentBase, incoming, requestedPage = nextPage)
+                    val keepGoing = merged.hasMore && merged.content.page < after.categoryTargetPage
+                    _browse.update {
+                        it.copy(
+                            category = merged.content,
+                            categorySiteKey = siteKey,
+                            categoryPage = merged.content.page,
+                            categoryHasMore = merged.hasMore,
+                            loadingMore = keepGoing,
+                        )
+                    }
+                    ensureSequentialImagePrefetch(siteKey, catId)
+                    if (!keepGoing) return@launch
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("OnlineVM", "分类翻页失败: ${e.message}")
+                if (_browse.value.siteKey == siteKey && _browse.value.categoryId == catId) {
+                    _browse.update { it.copy(loadingMore = false) }
+                }
+            }
+        }
+    }
+
+    /** 严格从上往下按批预热图片；前一批全部完成后才解锁下一批展示，防止底部抢先出图。 */
+    private fun ensureSequentialImagePrefetch(siteKey: String, catId: String) {
+        if (imagePrefetchJob?.isActive == true) return
+        val loader = getApplication<Application>().imageLoader
+        imagePrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                val cur = _browse.value
+                if (cur.siteKey != siteKey || cur.categoryId != catId) return@launch
+                val items = cur.category?.items.orEmpty()
+                val range = nextSequentialImageBatchRange(cur.categoryUnlockedImages, items.size)
+                    ?: return@launch
+                coroutineScope {
+                    range.map { idx ->
+                        async {
+                            val rawUrl = com.reelix.app.data.image.OnlineArtworkOverrides
+                                .apply(items[idx])
+                                .poster
+                                ?.takeIf { it.isNotBlank() }
+                                ?: return@async
+                            prefetchPosterToCache(loader, rawUrl)
+                        }
+                    }.awaitAll()
+                }
+                val after = _browse.value
+                if (after.siteKey != siteKey || after.categoryId != catId) return@launch
+                val nextUnlocked = maxOf(after.categoryUnlockedImages, range.last + 1)
+                _browse.update { it.copy(categoryUnlockedImages = nextUnlocked) }
+            }
+        }
+    }
+
+    private suspend fun prefetchPosterToCache(loader: coil.ImageLoader, url: String) {
+        val ctx = getApplication<Application>()
+        val request = coil.request.ImageRequest.Builder(ctx)
+            .data(url)
+            .size(220, 330)
+            .precision(coil.size.Precision.INEXACT)
+            .memoryCacheKey(url)
+            .diskCacheKey(url)
+            .build()
+        val result = runCatching { loader.execute(request) }.getOrNull()
+        if (result is coil.request.SuccessResult) {
+            val w = result.drawable.intrinsicWidth
+            val h = result.drawable.intrinsicHeight
+            if (com.reelix.app.data.image.ImageSources.isTinyPlaceholderSize(w, h)) {
+                val origin = com.reelix.app.data.image.ImageSources.extractBaiduProxyOriginUrl(url)
+                if (!origin.isNullOrBlank() && origin != url) {
+                    val fallbackReq = coil.request.ImageRequest.Builder(ctx)
+                        .data(origin)
+                        .size(220, 330)
+                        .precision(coil.size.Precision.INEXACT)
+                        .memoryCacheKey(origin)
+                        .diskCacheKey(origin)
+                        .build()
+                    runCatching { loader.execute(fallbackReq) }
+                }
             }
         }
     }
@@ -400,6 +617,8 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
 
         homeJob?.cancel()
         categoryJob?.cancel()
+        loadMoreJob?.cancel()
+        imagePrefetchJob?.cancel()
 
         val snapshots = activeSites.map { entry ->
             OnlineSiteSnapshot(
@@ -429,6 +648,12 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
                 categoryId = restoredCategoryId,
                 category = restoredCategory,
                 categorySiteKey = if (restoredCategory != null) chosenKey else "",
+                categoryPage = 1,
+                categoryTargetPage = 1,
+                categoryPageSizeHint = restoredCategory?.items?.size ?: 0,
+                categoryHasMore = restoredCategory?.let(::initialCategoryHasMore) ?: false,
+                loadingMore = false,
+                categoryUnlockedImages = 0,
                 loading = restored == null,
                 fromCache = restored != null,
                 cachedSiteKeys = if (snapshots.isNotEmpty()) snapshots else it.cachedSiteKeys,
@@ -442,6 +667,8 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectCategory(cid: String) {
         categoryJob?.cancel()
+        loadMoreJob?.cancel()
+        imagePrefetchJob?.cancel()
         val siteKey = _browse.value.siteKey.ifBlank {
             _browse.value.cachedSiteKeys.getOrNull(_browse.value.siteIndex)?.key.orEmpty()
         }
@@ -452,6 +679,13 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 categoryId = cid,
                 category = cached,
+                categorySiteKey = if (cached != null) siteKey else "",
+                categoryPage = 1,
+                categoryTargetPage = 1,
+                categoryPageSizeHint = cached?.items?.size ?: 0,
+                categoryHasMore = cached?.let(::initialCategoryHasMore) ?: false,
+                loadingMore = false,
+                categoryUnlockedImages = 0,
                 contentLoading = cached == null && !hasHome,
             )
         }
@@ -558,6 +792,8 @@ class OnlineViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         homeJob?.cancel()
         categoryJob?.cancel()
+        loadMoreJob?.cancel()
+        imagePrefetchJob?.cancel()
         searchJob?.cancel()
     }
 }

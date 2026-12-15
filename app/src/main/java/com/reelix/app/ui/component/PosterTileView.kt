@@ -46,6 +46,8 @@ data class PosterTile(
     val subtitle: String? = null,
     /** Artwork picker shows explicit loading/error text; normal walls keep the quiet placeholder. */
     val showLoadingState: Boolean = false,
+    /** 动态翻页占位卡：允许焦点继续顺畅下滑，数据返回后原地替换，不可点击。 */
+    val placeholder: Boolean = false,
 )
 
 /**
@@ -78,6 +80,7 @@ internal class PosterTileView(context: Context) : LinearLayout(context) {
     private val outerFocus = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     /** 共享焦点框启用时，卡片不再自己画外框。 */
     private var suppressOuterFocus = false
+    private var boundRemoteUrl: String? = null
 
     init {
         orientation = VERTICAL
@@ -213,6 +216,26 @@ internal class PosterTileView(context: Context) : LinearLayout(context) {
             poster.imageHeight = imageHeight
             poster.requestLayout()
         }
+        if (tile.placeholder) {
+            boundRemoteUrl = null
+            title.text = ""
+            subtitle.text = ""
+            subtitle.visibility = GONE
+            contentDescription = "加载中"
+            progress.fraction = 0f
+            progress.visibility = INVISIBLE
+            ratingBadge.visibility = GONE
+            sourceBadge.visibility = GONE
+            setArmed(false)
+            image.dispose()
+            image.setImageDrawable(null)
+            letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            letter.text = "加载中…"
+            letter.visibility = VISIBLE
+            setFocused(isFocused)
+            return
+        }
+
         title.text = tile.title
         subtitle.text = tile.subtitle.orEmpty()
         subtitle.visibility = if (presentation != null && !tile.subtitle.isNullOrBlank()) VISIBLE else GONE
@@ -232,41 +255,17 @@ internal class PosterTileView(context: Context) : LinearLayout(context) {
 
         when {
             localId != 0 -> {
+                boundRemoteUrl = null
                 image.dispose()
                 letter.visibility = INVISIBLE
                 image.setImageResource(localId)
             }
             !remote.isNullOrBlank() -> {
-                // Only the artwork picker needs explicit pending/error text. Normal poster
-                // walls keep the old quiet placeholder to avoid flashing labels while scrolling.
-                if (tile.showLoadingState) {
-                    letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    letter.text = "加载中"
-                    letter.visibility = VISIBLE
-                } else {
-                    letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-                    letter.text = fallbackLetter(tile.title)
-                    letter.visibility = INVISIBLE
-                }
-                image.load(remote) {
-                    size(imageWidth, imageHeight)
-                    precision(Precision.INEXACT)
-                    scale(Scale.FILL)
-                    crossfade(false)
-                    memoryCacheKey(remote)
-                    diskCacheKey(remote)
-                    listener(
-                        onSuccess = { _, _ -> letter.visibility = INVISIBLE },
-                        onError = { _, _ ->
-                            letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                            letter.text = if (tile.showLoadingState) "图片失败" else fallbackLetter(tile.title)
-                            letter.visibility = VISIBLE
-                        },
-                    )
-                }
+                loadRemotePoster(remote, tile, imageWidth, imageHeight, allowProxyFallback = true)
             }
             else -> {
                 // ★ 必须取消上一张图的请求，否则复用到无图条目时旧图会晚到串台。
+                boundRemoteUrl = null
                 image.dispose()
                 image.setImageDrawable(null)
                 letter.setTextSize(TypedValue.COMPLEX_UNIT_SP,
@@ -280,6 +279,65 @@ internal class PosterTileView(context: Context) : LinearLayout(context) {
         }
 
         setFocused(isFocused)
+    }
+
+    private fun loadRemotePoster(
+        url: String,
+        tile: PosterTile,
+        imageWidth: Int,
+        imageHeight: Int,
+        allowProxyFallback: Boolean,
+    ) {
+        boundRemoteUrl = url
+        // Only the artwork picker needs explicit pending/error text. Normal poster
+        // walls keep the old quiet placeholder to avoid flashing labels while scrolling.
+        if (tile.showLoadingState) {
+            letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            letter.text = "加载中"
+            letter.visibility = VISIBLE
+        } else {
+            letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            letter.text = fallbackLetter(tile.title)
+            letter.visibility = INVISIBLE
+        }
+        image.load(url) {
+            size(imageWidth, imageHeight)
+            precision(Precision.INEXACT)
+            scale(Scale.FILL)
+            crossfade(false)
+            memoryCacheKey(url)
+            diskCacheKey(url)
+            listener(
+                onSuccess = { _, result ->
+                    if (boundRemoteUrl != url) return@listener
+                    val w = result.drawable.intrinsicWidth
+                    val h = result.drawable.intrinsicHeight
+                    if (com.reelix.app.data.image.ImageSources.isTinyPlaceholderSize(w, h)) {
+                        image.setImageDrawable(null)
+                        val origin = if (allowProxyFallback) {
+                            com.reelix.app.data.image.ImageSources.extractBaiduProxyOriginUrl(url)
+                        } else {
+                            null
+                        }
+                        if (!origin.isNullOrBlank() && origin != url) {
+                            loadRemotePoster(origin, tile, imageWidth, imageHeight, allowProxyFallback = false)
+                        } else {
+                            letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (tile.showLoadingState) 14f else 28f)
+                            letter.text = if (tile.showLoadingState) "图片失败" else fallbackLetter(tile.title)
+                            letter.visibility = VISIBLE
+                        }
+                    } else {
+                        letter.visibility = INVISIBLE
+                    }
+                },
+                onError = { _, _ ->
+                    if (boundRemoteUrl != url) return@listener
+                    letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (tile.showLoadingState) 14f else 28f)
+                    letter.text = if (tile.showLoadingState) "图片失败" else fallbackLetter(tile.title)
+                    letter.visibility = VISIBLE
+                },
+            )
+        }
     }
 
     fun setFocused(focused: Boolean) {
