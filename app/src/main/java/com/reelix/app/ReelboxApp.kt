@@ -17,9 +17,22 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+
+/**
+ * 将 IPv4 地址排在 IPv6 前面（保留各自相对顺序）。
+ * 部分图床返回不可达的 IPv6 地址，默认优先连 IPv6 会在无 IPv6 出口的电视/模拟器上卡 12 秒超时。
+ */
+internal fun preferIpv4Addresses(addresses: List<InetAddress>): List<InetAddress> {
+    if (addresses.size <= 1) return addresses
+    val (v4, other) = addresses.partition { it is Inet4Address }
+    return if (v4.isEmpty() || other.isEmpty()) addresses else v4 + other
+}
 
 class ReelboxApp : Application(), ImageLoaderFactory {
 
@@ -137,9 +150,9 @@ class ReelboxApp : Application(), ImageLoaderFactory {
         com.reelix.app.data.image.ImageSources.headersFor(url).forEach { (name, value) ->
             if (request.header(name) == null) builder.header(name, value)
         }
-        // ③ 部分图床要求非空 UA，统一兜底
+        // ③ 部分图床会拦截非浏览器 UA，统一使用标准桌面浏览器 UA 兜底
         if (request.header("User-Agent") == null) {
-            builder.header("User-Agent", "Reelbox/0.1 (Android TV)")
+            builder.header("User-Agent", com.reelix.app.data.image.ImageSources.DOUBAN_USER_AGENT)
         }
         chain.proceed(builder.build())
     }
@@ -153,6 +166,10 @@ class ReelboxApp : Application(), ImageLoaderFactory {
      */
     val okHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    preferIpv4Addresses(Dns.SYSTEM.lookup(hostname))
+            })
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -234,7 +251,27 @@ class ReelboxApp : Application(), ImageLoaderFactory {
                     }
                     if (!url.isNullOrBlank()) {
                         com.reelix.app.data.image.PosterAccessLog.record(url)
+                        val w = result.drawable.intrinsicWidth
+                        val h = result.drawable.intrinsicHeight
+                        if ((w in 1..4) || (h in 1..4)) {
+                            Log.w("ImageTrace", "tiny(${w}x${h}) url=$url")
+                        }
                     }
+                }
+
+                override fun onError(
+                    request: coil.request.ImageRequest,
+                    result: coil.request.ErrorResult,
+                ) {
+                    val url = when (val d = request.data) {
+                        is String -> d
+                        is android.net.Uri -> d.toString()
+                        else -> d?.toString()
+                    }
+                    Log.w(
+                        "ImageTrace",
+                        "error url=$url err=${result.throwable::class.java.simpleName}: ${result.throwable.message}",
+                    )
                 }
             })
             .memoryCache {

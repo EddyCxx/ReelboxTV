@@ -14,7 +14,7 @@ import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 /**
- * 360kan 热门榜。
+ * 豆瓣近期热门榜（电影 + 剧集交错混排）。
  *
  * 输入为空时展示“热门搜索”；有缓存先显示缓存，再在后台静默刷新。
  * 缓存 6 小时，避免每次进搜索页都打第三方接口。
@@ -23,8 +23,8 @@ object HotSearch {
 
     private const val TAG = "HotSearch"
     private const val PREFS = "reelix_hot_search"
-    private const val KEY_WORDS = "words"
-    private const val KEY_SAVED_AT = "saved_at"
+    private const val KEY_WORDS = "douban_words"
+    private const val KEY_SAVED_AT = "douban_saved_at"
     private const val TTL_MS = 6 * 60 * 60 * 1000L
     private const val MAX_WORDS = 20
 
@@ -73,32 +73,50 @@ object HotSearch {
         fresh
     }
 
-    internal fun parseWords(body: String): List<String> {
+    internal fun parseDoubanSubjects(body: String): List<String> {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return emptyList()
-        val data = root["data"]?.jsonArray ?: return emptyList()
-        return data.asSequence()
+        val subjects = root["subjects"]?.jsonArray ?: return emptyList()
+        return subjects.asSequence()
             .mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.content }
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
-            .take(MAX_WORDS)
             .toList()
     }
 
-    private fun fetch(): List<String> {
+    internal fun interleaveHotWords(
+        movies: List<String>,
+        tvs: List<String>,
+        maxWords: Int = MAX_WORDS,
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+        val limit = maxOf(movies.size, tvs.size)
+        for (i in 0 until limit) {
+            movies.getOrNull(i)?.trim()?.takeIf { it.isNotBlank() }?.let(out::add)
+            if (out.size >= maxWords) break
+            tvs.getOrNull(i)?.trim()?.takeIf { it.isNotBlank() }?.let(out::add)
+            if (out.size >= maxWords) break
+        }
+        return out.take(maxWords)
+    }
+
+    private fun fetchDoubanSubjects(type: String): List<String> {
+        val url = "https://movie.douban.com/j/search_subjects?type=$type&tag=%E7%83%AD%E9%97%A8&sort=recommend&page_limit=10&page_start=0"
         val request = Request.Builder()
-            .url("https://api.web.360kan.com/v1/rank?cat=1")
-            .header("User-Agent", UA)
-            .header("Referer", "https://www.360kan.com/rank/general")
+            .url(url)
+            .header("User-Agent", com.reelix.app.data.image.ImageSources.DOUBAN_USER_AGENT)
+            .header("Referer", com.reelix.app.data.image.ImageSources.DOUBAN_REFERER)
             .build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")
-            parseWords(response.body?.string().orEmpty())
+            parseDoubanSubjects(response.body?.string().orEmpty())
         }
     }
 
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    private fun fetch(): List<String> {
+        val movies = runCatching { fetchDoubanSubjects("movie") }.getOrDefault(emptyList())
+        val tvs = runCatching { fetchDoubanSubjects("tv") }.getOrDefault(emptyList())
+        return interleaveHotWords(movies, tvs, MAX_WORDS)
+    }
 }

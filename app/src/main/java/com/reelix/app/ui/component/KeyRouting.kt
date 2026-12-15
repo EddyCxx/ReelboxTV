@@ -95,6 +95,20 @@ object KeyRouting {
         else -> focusedIndex.coerceIn(0, 1)
     }
 
+    enum class RootBackAction { PAGE_HANDLED, FOCUS_TOP_BAR, SHOW_EXIT_CONFIRM }
+
+    /**
+     * 一级页面 BACK 路由：
+     * 1. 页面内自己消化了（如首页收起历史、搜索页收起键盘）→ 不做额外动作
+     * 2. 焦点还在页面内容区 → 先退回当前页对应的顶部导航项
+     * 3. 焦点已在顶部导航栏 → 弹出退出确认弹窗
+     */
+    fun rootBack(pageHandled: Boolean, topBarFocused: Boolean): RootBackAction = when {
+        pageHandled -> RootBackAction.PAGE_HANDLED
+        !topBarFocused -> RootBackAction.FOCUS_TOP_BAR
+        else -> RootBackAction.SHOW_EXIT_CONFIRM
+    }
+
     enum class ConfirmAction { NONE, HOLD, CLICK, LONG_CLICK }
 
     /** A matching Down owns the whole sequence; focus loss cancels its owner. */

@@ -27,7 +27,7 @@ package com.reelix.app.data.image
  */
 object ImageHeaderRegistry {
 
-    private const val MAX_ENTRIES = 512
+    internal const val MAX_ENTRIES = 2048
 
     private val cache = object : LinkedHashMap<String, Map<String, String>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?): Boolean =

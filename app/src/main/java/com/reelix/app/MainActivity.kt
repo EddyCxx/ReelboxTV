@@ -1060,18 +1060,22 @@ private fun ReelboxRoot(
         }
     }
 
-    // 一级页面（首页/在线/片库/搜索）没有可退的上级页面：
-    // 按 BACK 弹出轻量退出确认弹窗（默认聚焦「退出应用」，再按一次 BACK 取消）。
+    // 一级页面（首页/在线/片库/搜索）的 BACK 路由：
+    // 页内先自消化 → 焦点在内容区则先回到对应顶部导航项 → 已在顶部导航栏才弹退出确认弹窗。
     val atRootPage = playing == null && detailItem == null &&
         !showSettings && !showPanLogin && !showPanAuth
     BackHandler(enabled = atRootPage && !showExitConfirm) {
-        if (dest == TopDest.HOME && homeViewRef?.handleBack() == true) {
-            return@BackHandler
+        val pageHandled = (dest == TopDest.HOME && homeViewRef?.handleBack() == true) ||
+            (dest == TopDest.SEARCH && searchViewRef?.handleBack() == true)
+        val topBarFocused = topBarViewRef?.hasFocus() == true
+        when (KeyRouting.rootBack(pageHandled = pageHandled, topBarFocused = topBarFocused)) {
+            KeyRouting.RootBackAction.PAGE_HANDLED -> return@BackHandler
+            KeyRouting.RootBackAction.FOCUS_TOP_BAR -> {
+                if (topBarViewRef?.focusCurrent() == true) return@BackHandler
+            }
+            KeyRouting.RootBackAction.SHOW_EXIT_CONFIRM -> Unit
         }
-        if (dest == TopDest.SEARCH && searchViewRef?.handleBack() == true) {
-            return@BackHandler
-        }
-        exitReturnToTopBar = topBarViewRef?.hasFocus() == true
+        exitReturnToTopBar = topBarFocused
         exitReturnFocusView = if (exitReturnToTopBar) null else hostRootView.findFocus()
         if (!exitReturnToTopBar) {
             when (dest) {
@@ -1464,6 +1468,7 @@ private fun ReelboxRoot(
                                     },
                                     onExitTop = { topBarViewRef?.focusCurrent() },
                                     onPosterIndexChange = { onlinePosterIndex[0] = it },
+                                    onRequestCategoryPage = { page -> onlineVm.requestCategoryPage(page) },
                                 ).also { onlineViewRef = it }
                             },
                             update = { view ->
@@ -1487,6 +1492,12 @@ private fun ReelboxRoot(
                                         posterMemory = onlineBrowse.getOrPut(
                                             "$onlineSiteKey|$onlineCategoryId",
                                         ) { com.reelix.app.ui.component.PosterGridMemory() },
+                                        currentPage = onlineBrowseState.categoryPage,
+                                        targetPage = onlineBrowseState.categoryTargetPage,
+                                        pageSizeHint = onlineBrowseState.categoryPageSizeHint,
+                                        hasMore = onlineBrowseState.categoryHasMore,
+                                        loadingMore = onlineBrowseState.loadingMore,
+                                        unlockedImages = onlineBrowseState.categoryUnlockedImages,
                                     ),
                                 )
                                 if (restoreOnlinePosterFocus) {

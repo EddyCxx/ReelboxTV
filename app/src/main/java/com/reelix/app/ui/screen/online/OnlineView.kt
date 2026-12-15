@@ -42,6 +42,12 @@ data class OnlineViewState(
     val refreshingDetail: String? = null,
     val loadingSites: Boolean = false,
     val posterMemory: PosterGridMemory = PosterGridMemory(),
+    val currentPage: Int = 1,
+    val targetPage: Int = 1,
+    val pageSizeHint: Int = 0,
+    val hasMore: Boolean = false,
+    val loadingMore: Boolean = false,
+    val unlockedImages: Int = Int.MAX_VALUE,
 )
 
 /**
@@ -57,6 +63,7 @@ class OnlineView(
     private val onOpenItem: (MediaItem) -> Unit,
     private val onExitTop: () -> Unit,
     private val onPosterIndexChange: (Int) -> Unit = {},
+    private val onRequestCategoryPage: (Int) -> Unit = {},
     initialColumns: Int = 6,
 ) : LinearLayout(context), PageView {
 
@@ -123,11 +130,17 @@ class OnlineView(
     private val grid = PosterGridView(
         context = context,
         columns = initialColumns,
-        onClick = { tile -> tilePayload[tile.key]?.let(onOpenItem) },
+        onClick = { tile -> if (!tile.placeholder) tilePayload[tile.key]?.let(onOpenItem) },
         onExitUp = { focusSelectedCategoryOrSite() },
-        onFocusedIndexChange = onPosterIndexChange,
+        onFocusedIndexChange = { index ->
+            onPosterIndexChange(index)
+            handleFocusPagination(index)
+        },
     )
     private val tilePayload = LinkedHashMap<String, MediaItem>()
+    private var renderedRealTiles: List<PosterTile> = emptyList()
+    private var visibleSlotCount: Int = 0
+    private var activeScopeKey: String = ""
     private var state = OnlineViewState()
     private var sitePopup: PopupWindow? = null
 
@@ -212,12 +225,19 @@ class OnlineView(
     }
 
     private fun renderItems(next: OnlineViewState) {
+        val scopeKey = "${next.currentSiteIndex}|${next.selectedCategoryId.orEmpty()}"
+        if (scopeKey != activeScopeKey) {
+            activeScopeKey = scopeKey
+            visibleSlotCount = 0
+        }
         val items = if (next.selectedCategoryId != null && next.category == null) {
             emptyList()
         } else {
             next.category?.items ?: next.home?.recommendations.orEmpty()
         }
         if (items.isEmpty()) {
+            renderedRealTiles = emptyList()
+            visibleSlotCount = 0
             showStatus(
                 if (next.selectedCategoryId != null && next.category == null) "正在读取分类内容…"
                 else "这个分类暂时没有内容",
@@ -226,21 +246,48 @@ class OnlineView(
         }
 
         tilePayload.clear()
-        val tiles = items.map { item ->
+        val gateByOrder = next.selectedCategoryId != null && next.category != null
+        renderedRealTiles = items.mapIndexed { index, item ->
             val shown = com.reelix.app.data.image.OnlineArtworkOverrides.apply(item)
             tilePayload[item.id] = shown
+            val unlocked = !gateByOrder || com.reelix.app.ui.viewmodel.shouldUnlockPosterImage(index, next.unlockedImages)
             PosterTile(
                 key = item.id,
                 title = shown.title,
-                posterUrl = shown.poster,
-                posterRes = shown.posterRes,
+                posterUrl = if (unlocked) shown.poster else null,
+                posterRes = if (unlocked) shown.posterRes else null,
                 progress = shown.progress,
                 allowTitleFallback = false,
             )
         }
+        val canPaginate = next.selectedCategoryId != null && next.category != null && next.hasMore
+        visibleSlotCount = com.reelix.app.ui.viewmodel.desiredVisibleSlotCount(
+            realCount = renderedRealTiles.size,
+            currentSlotCount = visibleSlotCount,
+            focusedIndex = grid.currentPosition(),
+            columns = grid.columns,
+            hasMore = canPaginate,
+        )
         status.visibility = GONE
         grid.visibility = VISIBLE
-        grid.submit(tiles)
+        grid.submit(buildDisplayedTiles(renderedRealTiles, visibleSlotCount))
+    }
+
+    private fun buildDisplayedTiles(realTiles: List<PosterTile>, slotCount: Int): List<PosterTile> {
+        if (slotCount <= realTiles.size) return realTiles
+        val combined = ArrayList<PosterTile>(slotCount)
+        combined.addAll(realTiles)
+        for (index in realTiles.size until slotCount) {
+            combined.add(
+                PosterTile(
+                    key = "${com.reelix.app.ui.viewmodel.ONLINE_PLACEHOLDER_KEY_PREFIX}$index",
+                    title = "",
+                    allowTitleFallback = false,
+                    placeholder = true,
+                ),
+            )
+        }
+        return combined
     }
 
     private fun showStatus(message: String) {
@@ -280,6 +327,34 @@ class OnlineView(
     private fun focusGrid() {
         grid.autoFocusEnabled = true
         if (grid.visibility == VISIBLE) grid.focusPosition(grid.currentPosition())
+    }
+
+    private fun handleFocusPagination(focusedIndex: Int) {
+        val canPaginate = state.selectedCategoryId != null && state.category != null && state.hasMore
+        if (!canPaginate || renderedRealTiles.isEmpty()) return
+
+        val neededSlots = com.reelix.app.ui.viewmodel.desiredVisibleSlotCount(
+            realCount = renderedRealTiles.size,
+            currentSlotCount = visibleSlotCount,
+            focusedIndex = focusedIndex,
+            columns = grid.columns,
+            hasMore = true,
+        )
+        if (neededSlots > visibleSlotCount) {
+            visibleSlotCount = neededSlots
+            grid.submit(buildDisplayedTiles(renderedRealTiles, visibleSlotCount))
+        }
+
+        val pageSizeHint = state.pageSizeHint.takeIf { it > 0 }
+            ?: renderedRealTiles.size.coerceAtLeast(grid.columns * 3)
+        val desiredPage = com.reelix.app.ui.viewmodel.desiredCategoryTargetPage(
+            focusedIndex = focusedIndex,
+            pageSizeHint = pageSizeHint,
+            currentTargetPage = state.targetPage,
+        )
+        if (desiredPage > state.targetPage || (desiredPage > state.currentPage && !state.loadingMore)) {
+            onRequestCategoryPage(desiredPage)
+        }
     }
 
     private fun focusSelectedCategoryOrSite() {

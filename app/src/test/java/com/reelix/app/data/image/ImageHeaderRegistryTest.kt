@@ -25,14 +25,16 @@ class ImageHeaderRegistryTest {
 
     @Test fun `超出容量时淘汰最久未用的`() {
         ImageHeaderRegistry.clear()
-        repeat(600) { i ->
+        val total = ImageHeaderRegistry.MAX_ENTRIES + 50
+        repeat(total) { i ->
             ImageHeaderRegistry.put("https://img.example.com/$i.jpg", mapOf("Referer" to "r$i"))
         }
         // 最早的那条应已被淘汰，最近的仍在。
         assertTrue(ImageHeaderRegistry.headersFor("https://img.example.com/0.jpg").isEmpty())
+        val last = total - 1
         assertEquals(
-            mapOf("Referer" to "r599"),
-            ImageHeaderRegistry.headersFor("https://img.example.com/599.jpg"),
+            mapOf("Referer" to "r$last"),
+            ImageHeaderRegistry.headersFor("https://img.example.com/$last.jpg"),
         )
     }
 
@@ -46,5 +48,25 @@ class ImageHeaderRegistryTest {
         assertEquals(ImageSources.DOUBAN_REFERER, headers["Referer"])
         assertTrue(headers["User-Agent"]!!.startsWith("Mozilla/5.0"))
         assertTrue(ImageSources.headersFor("https://gimg0.baidu.com/x.jpg").isEmpty())
+    }
+
+    @Test fun `提取百度代理地址里的原图直链并识别极小占位图`() {
+        val proxied =
+            "https://gimg0.baidu.com/gimg/app=2001&n=0&g=0n&fmt=jpeg&src=p.bfvp26.com/upload/vod/20260930-1/67c622d2ca5a7c1d62d59b635aee2573.png"
+        assertEquals(
+            "https://p.bfvp26.com/upload/vod/20260930-1/67c622d2ca5a7c1d62d59b635aee2573.png",
+            ImageSources.extractBaiduProxyOriginUrl(proxied),
+        )
+        assertEquals(
+            "http://example.com/a.jpg",
+            ImageSources.extractBaiduProxyOriginUrl(
+                "https://gimg2.baidu.com/gimg/fmt=jpeg&src=http%3A%2F%2Fexample.com%2Fa.jpg",
+            ),
+        )
+        assertEquals(null, ImageSources.extractBaiduProxyOriginUrl("https://img1.doubanio.com/a.jpg"))
+        assertTrue(ImageSources.isTinyPlaceholderSize(4, 8))
+        assertTrue(ImageSources.isTinyPlaceholderSize(1, 1))
+        assertFalse(ImageSources.isTinyPlaceholderSize(300, 450))
+        assertFalse(ImageSources.isTinyPlaceholderSize(-1, -1))
     }
 }

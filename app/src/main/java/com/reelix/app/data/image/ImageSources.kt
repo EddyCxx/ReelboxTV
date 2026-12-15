@@ -114,4 +114,32 @@ object ImageSources {
         val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: return false
         return host == "doubanio.com" || host.endsWith(".doubanio.com")
     }
+
+    /** 部分图床代理在回源失败时返回 4×8 等极小空白占位图（HTTP 200），需要识别并丢弃。 */
+    fun isTinyPlaceholderSize(width: Int, height: Int): Boolean =
+        (width in 1..4) || (height in 1..4)
+
+    /** 从百度图片代理地址（gimg*.baidu.com/...&src=...）中提取并还原原图直链。 */
+    fun extractBaiduProxyOriginUrl(url: String): String? {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (!(host.startsWith("gimg") && host.endsWith(".baidu.com"))) return null
+        val paramSource = listOfNotNull(uri.rawQuery, uri.rawPath)
+            .joinToString("&")
+        val rawSrc = paramSource
+            .split('&', '?')
+            .firstOrNull { it.startsWith("src=") }
+            ?.substringAfter("src=")
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val decoded = runCatching { java.net.URLDecoder.decode(rawSrc, "UTF-8") }.getOrNull()?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return when {
+            decoded.startsWith("http://", ignoreCase = true) ||
+                decoded.startsWith("https://", ignoreCase = true) -> decoded
+            decoded.startsWith("//") -> "https:$decoded"
+            else -> "https://$decoded"
+        }
+    }
 }

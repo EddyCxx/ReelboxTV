@@ -11,23 +11,6 @@ class SearchSourcesTest {
         MediaItem(id = id, title = id, sourceKey = sourceKey)
 
     @Test
-    fun `360kan parser reads title and keeps source order`() {
-        val body = """
-            {"data":[
-              {"title":"战狼2"},
-              {"title":"开心锤锤"},
-              {"title":"战狼2"},
-              {"title":"抓特务"}
-            ]}
-        """.trimIndent()
-
-        assertEquals(
-            listOf("战狼2", "开心锤锤", "抓特务"),
-            HotSearch.parseWords(body),
-        )
-    }
-
-    @Test
     fun `iqiyi parser reads data name and ignores blanks`() {
         val body = """
             {"code":"A00000","data":[
