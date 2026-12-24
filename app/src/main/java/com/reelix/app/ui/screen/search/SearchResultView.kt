@@ -232,7 +232,8 @@ class SearchResultView(
             return when {
                 item.sourceKey.equals("alist", ignoreCase = true) -> "Alist"
                 item.sourceKey.contains("webdav", ignoreCase = true) -> "WebDAV"
-                else -> "本地"
+                item.sourceKey.contains("smb", ignoreCase = true) -> "SMB"
+                else -> "片库"
             }
         }
         return labels[item.sourceKey] ?: item.sourceKey.ifBlank { "在线" }

@@ -19,6 +19,7 @@ zxing = "3.5.3"
 appcompat = "1.7.0"
 recyclerview = "1.3.2"
 leanback = "1.0.0"
+smbj = "0.13.0"
 junit = "4.13.2"
 
 [libraries]
@@ -52,6 +53,7 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 zxing = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }
 
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }

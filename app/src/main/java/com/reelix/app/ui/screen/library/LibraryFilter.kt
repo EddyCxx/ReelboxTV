@@ -22,5 +22,6 @@ enum class LibraryFilter(val labelRes: Int) {
 fun librarySourceLabel(sourceKey: String): String = when (sourceKey.lowercase()) {
     "webdav" -> "WebDAV"
     "emby" -> "Emby"
+    "smb" -> "SMB"
     else -> "Alist"
 }

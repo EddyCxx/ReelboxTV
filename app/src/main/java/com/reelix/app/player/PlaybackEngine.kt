@@ -109,6 +109,8 @@ interface PlaybackEngine {
     fun updateView(view: View, scale: String, controlsVisible: Boolean)
     fun addListener(listener: Listener)
     fun removeListener(listener: Listener)
+    fun onHostStop() = Unit
+    fun onHostStart() = Unit
     fun release()
 
     fun snapshot() = PlaybackResume(currentPosition.coerceAtLeast(0), playWhenReady,

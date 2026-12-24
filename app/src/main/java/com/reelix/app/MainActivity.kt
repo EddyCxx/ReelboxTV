@@ -103,6 +103,7 @@ import com.reelix.app.data.source.HomeContent
 import com.reelix.app.data.source.SourceManager
 import com.reelix.app.data.emby.EmbyClient
 import com.reelix.app.data.webdav.WebDavClient
+import com.reelix.app.data.smb.SmbClient
 import com.reelix.app.data.source.jar.OnlineSearch
 import com.reelix.app.data.source.jar.ParseExecutor
 import com.reelix.app.data.source.jar.SniffRules
@@ -423,12 +424,12 @@ private fun ReelboxRoot(
                 ServerGroup(
                     key = "library",
                     title = "片库连接",
-                    hint = "三个源可同时启用；扫描目录由三个源共用。订阅库、网盘授权、任务和缓存在电视端操作。",
+                    hint = "四个源可同时启用；手机填写 SMB 主机与共享名并保存后会自动启用 SMB。订阅库、网盘授权、任务和缓存在电视端操作。",
                     fields = listOf(
                         serverField("alistUrl", "Alist 服务地址", s.alistUrl, "http://192.168.1.100:5244"),
                         serverField("alistUser", "Alist 用户名", s.alistUser),
                         serverField("alistPass", "Alist 密码", s.alistPass, secret = true),
-                        serverField("alistScanRoot", "扫描目录", s.alistScanRoot, "/", "三种数据源共用"),
+                        serverField("alistScanRoot", "扫描目录", s.alistScanRoot, "/", "Alist/WebDAV/Emby 共用"),
                         serverField("webdavUrl", "WebDAV 地址", s.webdavUrl, "http://192.168.1.100:8080/dav"),
                         serverField("webdavUser", "WebDAV 用户名", s.webdavUser),
                         serverField("webdavPass", "WebDAV 密码", s.webdavPass, secret = true),
@@ -436,6 +437,11 @@ private fun ReelboxRoot(
                         serverField("embyApiKey", "Emby/Jellyfin API Key", s.embyApiKey, secret = true),
                         serverField("embyUser", "Emby/Jellyfin 用户名", s.embyUser),
                         serverField("embyPass", "Emby/Jellyfin 密码", s.embyPass, secret = true),
+                        serverField("smbHost", "SMB 主机 / IP", s.smbHost, "192.168.1.100（可选 :445）"),
+                        serverField("smbShare", "SMB 共享名", s.smbShare, "movies"),
+                        serverField("smbPath", "SMB 目录路径", s.smbPath, "/", "默认根目录 /"),
+                        serverField("smbUser", "SMB 用户名", s.smbUser, "", "留空尝试匿名连接"),
+                        serverField("smbPass", "SMB 密码", s.smbPass, secret = true),
                     ),
                 ),
                 ServerGroup(
@@ -464,19 +470,31 @@ private fun ReelboxRoot(
     settingsWebServer.saveHandler = { group, values ->
         settingsRepo.update { s ->
             when (group) {
-                "library" -> s.copy(
-                    alistUrl = values["alistUrl"]?.trim() ?: s.alistUrl,
-                    alistUser = values["alistUser"]?.trim() ?: s.alistUser,
-                    alistPass = values["alistPass"] ?: s.alistPass,
-                    alistScanRoot = values["alistScanRoot"]?.trim()?.ifBlank { "/" } ?: s.alistScanRoot,
-                    webdavUrl = values["webdavUrl"]?.trim() ?: s.webdavUrl,
-                    webdavUser = values["webdavUser"]?.trim() ?: s.webdavUser,
-                    webdavPass = values["webdavPass"] ?: s.webdavPass,
-                    embyUrl = values["embyUrl"]?.trim() ?: s.embyUrl,
-                    embyApiKey = values["embyApiKey"]?.trim() ?: s.embyApiKey,
-                    embyUser = values["embyUser"]?.trim() ?: s.embyUser,
-                    embyPass = values["embyPass"] ?: s.embyPass,
-                )
+                "library" -> {
+                    val nextSmbHost = values["smbHost"]?.trim() ?: s.smbHost
+                    val nextSmbShare = values["smbShare"]?.trim() ?: s.smbShare
+                    val autoEnableSmb = !s.smbEnabled && s.smbHost.isBlank() &&
+                        nextSmbHost.isNotBlank() && nextSmbShare.isNotBlank()
+                    s.copy(
+                        alistUrl = values["alistUrl"]?.trim() ?: s.alistUrl,
+                        alistUser = values["alistUser"]?.trim() ?: s.alistUser,
+                        alistPass = values["alistPass"] ?: s.alistPass,
+                        alistScanRoot = values["alistScanRoot"]?.trim()?.ifBlank { "/" } ?: s.alistScanRoot,
+                        webdavUrl = values["webdavUrl"]?.trim() ?: s.webdavUrl,
+                        webdavUser = values["webdavUser"]?.trim() ?: s.webdavUser,
+                        webdavPass = values["webdavPass"] ?: s.webdavPass,
+                        embyUrl = values["embyUrl"]?.trim() ?: s.embyUrl,
+                        embyApiKey = values["embyApiKey"]?.trim() ?: s.embyApiKey,
+                        embyUser = values["embyUser"]?.trim() ?: s.embyUser,
+                        embyPass = values["embyPass"] ?: s.embyPass,
+                        smbEnabled = if (autoEnableSmb) true else s.smbEnabled,
+                        smbHost = nextSmbHost,
+                        smbShare = nextSmbShare,
+                        smbPath = values["smbPath"]?.trim()?.ifBlank { "/" } ?: s.smbPath,
+                        smbUser = values["smbUser"]?.trim() ?: s.smbUser,
+                        smbPass = values["smbPass"] ?: s.smbPass,
+                    )
+                }
                 "subscriptions" -> applySubscriptionAction(s, values)
                 "tmdb" -> if (BuildConfig.PUBLIC_BUILD) s else {
                     val nextKey = values["tmdbApiKey"]?.trim() ?: s.tmdbApiKey
@@ -516,28 +534,32 @@ private fun ReelboxRoot(
     // 地址变了就重建 client，避免一直用旧地址
     // Every configured source joins one library; only non-empty addresses are used.
     val configuredLibrarySources = remember(
-        settings.alistUrl, settings.webdavUrl, settings.embyUrl,
-        settings.alistEnabled, settings.webdavEnabled, settings.embyEnabled,
+        settings.alistUrl, settings.webdavUrl, settings.embyUrl, settings.smbHost, settings.smbShare,
+        settings.alistEnabled, settings.webdavEnabled, settings.embyEnabled, settings.smbEnabled,
     ) {
         buildMap {
             if (settings.alistEnabled && settings.alistUrl.isNotBlank()) put("alist", Unit)
             if (settings.webdavEnabled && settings.webdavUrl.isNotBlank()) put("webdav", Unit)
             if (settings.embyEnabled && settings.embyUrl.isNotBlank()) put("emby", Unit)
+            if (settings.smbEnabled && settings.smbHost.isNotBlank() && settings.smbShare.isNotBlank()) put("smb", Unit)
         }.keys.toList()
     }
     val libraryUrl = when {
         settings.librarySource.equals("WEBDAV", ignoreCase = true) -> settings.webdavUrl
         settings.librarySource.equals("EMBY", ignoreCase = true) -> settings.embyUrl
+        settings.librarySource.equals("SMB", ignoreCase = true) -> "smb://${settings.smbHost}/${settings.smbShare}"
         else -> settings.alistUrl
     }
     val libraryUser = when {
         settings.librarySource.equals("WEBDAV", ignoreCase = true) -> settings.webdavUser
         settings.librarySource.equals("EMBY", ignoreCase = true) -> settings.embyUser
+        settings.librarySource.equals("SMB", ignoreCase = true) -> settings.smbUser
         else -> settings.alistUser
     }
     val libraryPass = when {
         settings.librarySource.equals("WEBDAV", ignoreCase = true) -> settings.webdavPass
         settings.librarySource.equals("EMBY", ignoreCase = true) -> settings.embyPass
+        settings.librarySource.equals("SMB", ignoreCase = true) -> settings.smbPass
         else -> settings.alistPass
     }
     val libraryRepo = remember(
@@ -553,9 +575,15 @@ private fun ReelboxRoot(
         settings.embyApiKey,
         settings.embyUser,
         settings.embyPass,
+        settings.smbHost,
+        settings.smbShare,
+        settings.smbPath,
+        settings.smbUser,
+        settings.smbPass,
         settings.alistEnabled,
         settings.webdavEnabled,
         settings.embyEnabled,
+        settings.smbEnabled,
     ) {
         LibraryRepository(buildMap {
             if (settings.alistEnabled && settings.alistUrl.isNotBlank()) put("alist", AlistClient(baseUrl = settings.alistUrl))
@@ -563,6 +591,8 @@ private fun ReelboxRoot(
                 put("webdav", WebDavClient(settings.webdavUrl, settings.webdavUser, settings.webdavPass))
             if (settings.embyEnabled && settings.embyUrl.isNotBlank())
                 put("emby", EmbyClient(settings.embyUrl, settings.embyApiKey, settings.embyUser, settings.embyPass))
+            if (settings.smbEnabled && settings.smbHost.isNotBlank() && settings.smbShare.isNotBlank())
+                put("smb", SmbClient(settings.smbHost, settings.smbShare, settings.smbPath, settings.smbUser, settings.smbPass))
         }.ifEmpty { mapOf("alist" to AlistClient(baseUrl = settings.alistUrl)) })
     }
     // Emby authenticates with its API key; the others use user/password.
@@ -571,6 +601,7 @@ private fun ReelboxRoot(
             put("alist", settings.alistUser to settings.alistPass)
             put("webdav", settings.webdavUser to settings.webdavPass)
             put("emby", settings.embyUser to settings.embyApiKey)
+            put("smb", settings.smbUser to settings.smbPass)
         }
     }
     val librarySourceAddresses = {
@@ -578,6 +609,7 @@ private fun ReelboxRoot(
             put("alist", settings.alistUrl)
             put("webdav", settings.webdavUrl)
             put("emby", settings.embyUrl)
+            put("smb", if (settings.smbHost.isBlank()) "" else "smb://${settings.smbHost}/${settings.smbShare}")
         }
     }
     val libraryState by libraryRepo.state.collectAsStateWithLifecycle()
@@ -822,6 +854,9 @@ private fun ReelboxRoot(
         webdavUrl = settings.webdavUrl,
         embyEnabled = settings.embyEnabled,
         embyUrl = settings.embyUrl,
+        smbEnabled = settings.smbEnabled,
+        smbHost = settings.smbHost,
+        smbShare = settings.smbShare,
         onlineSiteCount = sourceManager.sites().size,
         libraryItemCount = currentLibraryEntriesForSetup.size,
     )
@@ -869,6 +904,9 @@ private fun ReelboxRoot(
         settings.webdavUrl,
         settings.embyEnabled,
         settings.embyUrl,
+        settings.smbEnabled,
+        settings.smbHost,
+        settings.smbShare,
         dest,
         showSettings,
         showPanLogin,
@@ -885,6 +923,9 @@ private fun ReelboxRoot(
             webdavUrl = settings.webdavUrl,
             embyEnabled = settings.embyEnabled,
             embyUrl = settings.embyUrl,
+            smbEnabled = settings.smbEnabled,
+            smbHost = settings.smbHost,
+            smbShare = settings.smbShare,
             onlineSiteCount = sourceManager.sites().size,
         )
         if (!configured && !firstHistoryReady) return@LaunchedEffect
@@ -1095,7 +1136,7 @@ private fun ReelboxRoot(
     suspend fun evictUnusedHistoryArtwork(posterUrl: String?, backdropUrl: String?, title: String?) {
         val libraryReady = libraryTitlesKnown(
             libraryState,
-            settings.alistEnabled || settings.webdavEnabled || settings.embyEnabled,
+            settings.alistEnabled || settings.webdavEnabled || settings.embyEnabled || settings.smbEnabled,
         )
         mediaCacheRepo.evictUnusedHistoryArtwork(
             posterUrl = posterUrl,
@@ -1112,7 +1153,7 @@ private fun ReelboxRoot(
     suspend fun evictUnusedHistoryArtwork(removed: List<PlayProgressEntity>) {
         val libraryReady = libraryTitlesKnown(
             libraryState,
-            settings.alistEnabled || settings.webdavEnabled || settings.embyEnabled,
+            settings.alistEnabled || settings.webdavEnabled || settings.embyEnabled || settings.smbEnabled,
         )
         mediaCacheRepo.evictUnusedHistoryArtwork(
             removed = removed,
@@ -1335,6 +1376,7 @@ private fun ReelboxRoot(
                                         val hasLib = (latest.alistEnabled && latest.alistUrl.isNotBlank()) ||
                                             (latest.webdavEnabled && latest.webdavUrl.isNotBlank()) ||
                                             (latest.embyEnabled && latest.embyUrl.isNotBlank()) ||
+                                            (latest.smbEnabled && latest.smbHost.isNotBlank() && latest.smbShare.isNotBlank()) ||
                                             currentLibraryEntries.isNotEmpty()
                                         if (!hasOnline && !hasLib) {
                                             Toast.makeText(
@@ -1379,6 +1421,9 @@ private fun ReelboxRoot(
                                     webdavUrl = settings.webdavUrl,
                                     embyEnabled = settings.embyEnabled,
                                     embyUrl = settings.embyUrl,
+                                    smbEnabled = settings.smbEnabled,
+                                    smbHost = settings.smbHost,
+                                    smbShare = settings.smbShare,
                                     onlineSiteCount = sourceManager.sites().size,
                                     libraryItemCount = currentLibraryEntries.size,
                                 )

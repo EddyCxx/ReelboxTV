@@ -202,6 +202,7 @@ class NativeSettingsView(
                 snapshot.settings.alistEnabled.toString(),
                 snapshot.settings.webdavEnabled.toString(),
                 snapshot.settings.embyEnabled.toString(),
+                snapshot.settings.smbEnabled.toString(),
             )
             NativeSettingsSection.ONLINE -> {
                 val sites = (snapshot.source as? SourceManager.State.Ready)?.sites?.map { it.site.key }.orEmpty()
@@ -247,6 +248,9 @@ class NativeSettingsView(
                 "webdavUser" to it.webdavUser, "webdavPass" to it.webdavPass,
                 "embyUrl" to it.embyUrl, "embyApiKey" to it.embyApiKey,
                 "embyUser" to it.embyUser, "embyPass" to it.embyPass,
+                "smbHost" to it.smbHost, "smbShare" to it.smbShare,
+                "smbPath" to it.smbPath, "smbUser" to it.smbUser,
+                "smbPass" to it.smbPass,
             )
         }
         NativeSettingsSection.ONLINE -> emptyMap()
@@ -273,6 +277,11 @@ class NativeSettingsView(
                         embyApiKey = draft.value("embyApiKey").trim(),
                         embyUser = draft.value("embyUser").trim(),
                         embyPass = draft.value("embyPass"),
+                        smbHost = draft.value("smbHost").trim(),
+                        smbShare = draft.value("smbShare").trim(),
+                        smbPath = draft.value("smbPath").trim().ifBlank { "/" },
+                        smbUser = draft.value("smbUser").trim(),
+                        smbPass = draft.value("smbPass"),
                     )
                 }
                 draft.discard(mapOf(
@@ -287,6 +296,11 @@ class NativeSettingsView(
                     "embyApiKey" to draft.value("embyApiKey").trim(),
                     "embyUser" to draft.value("embyUser").trim(),
                     "embyPass" to draft.value("embyPass"),
+                    "smbHost" to draft.value("smbHost").trim(),
+                    "smbShare" to draft.value("smbShare").trim(),
+                    "smbPath" to draft.value("smbPath").trim().ifBlank { "/" },
+                    "smbUser" to draft.value("smbUser").trim(),
+                    "smbPass" to draft.value("smbPass"),
                 ))
             }
             NativeSettingsSection.ARTWORK -> {
@@ -810,11 +824,12 @@ class NativeSettingsView(
                 topMargin = context.vDp(12); bottomMargin = context.vDp(8)
             })
         segmentedRow("library-tab",
-            listOf("alist", "webdav", "emby"),
+            listOf("alist", "webdav", "emby", "smb"),
             { session.librarySourceTab },
             { key -> context.getString(when (key) {
                 "webdav" -> R.string.settings_library_webdav
                 "emby" -> R.string.settings_library_emby
+                "smb" -> R.string.settings_library_smb
                 else -> R.string.settings_library_alist
             }) }) { key ->
             if (session.librarySourceTab != key) {
@@ -872,6 +887,34 @@ class NativeSettingsView(
                     }
                 } else {
                     info("emby-off") { context.getString(R.string.settings_library_disabled_hint) }
+                }
+            }
+            "smb" -> {
+                toggle("smb-enabled", R.string.settings_library_enabled, { state.settings.smbEnabled }) {
+                    it.copy(smbEnabled = !it.smbEnabled)
+                }
+                if (state.settings.smbEnabled) {
+                    field("smbHost", R.string.settings_smb_host)
+                    field("smbShare", R.string.settings_smb_share)
+                    field("smbPath", R.string.settings_smb_path)
+                    field("smbUser", R.string.settings_username)
+                    field("smbPass", R.string.settings_password, secret = true)
+                    info("smb-help") { "仅支持 SMB2/3；用户名留空可尝试匿名连接。" }
+                    row("test", R.string.settings_test_connection, { status("alist") },
+                        { results["alist"] ?: context.getString(R.string.settings_config_entered) }) {
+                        val draft = session.draft(session.section)
+                        val candidate = state.settings.copy(
+                            librarySource = "SMB",
+                            smbHost = draft.value("smbHost").trim(),
+                            smbShare = draft.value("smbShare").trim(),
+                            smbPath = draft.value("smbPath").trim().ifBlank { "/" },
+                            smbUser = draft.value("smbUser").trim(),
+                            smbPass = draft.value("smbPass"),
+                        )
+                        runTask("alist") { actions.onTestConnection(candidate).message }
+                    }
+                } else {
+                    info("smb-off") { context.getString(R.string.settings_library_disabled_hint) }
                 }
             }
             else -> {

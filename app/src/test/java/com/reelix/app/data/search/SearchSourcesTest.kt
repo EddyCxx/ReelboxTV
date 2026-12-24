@@ -38,7 +38,7 @@ class SearchSourcesTest {
         )
 
         assertEquals(
-            listOf("全部显示", "源A", "本地", "源B"),
+            listOf("全部显示", "源A", "片库", "源B"),
             groups.map { it.label },
         )
         assertEquals(
@@ -70,7 +70,7 @@ class SearchSourcesTest {
             homeSiteKey = null,
         )
 
-        assertEquals(listOf("全部显示", "本地", "源B"), groups.map { it.label })
+        assertEquals(listOf("全部显示", "片库", "源B"), groups.map { it.label })
         assertEquals(listOf("local", "other"), groups.first().items.map { it.id })
     }
 

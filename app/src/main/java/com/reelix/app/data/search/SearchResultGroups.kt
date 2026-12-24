@@ -32,7 +32,7 @@ object SearchResultGroups {
 
         // 分类恢复为“每个站点一项”；本地紧跟在首选源站点下方。
         if (home != null) add(home)
-        if (localItems.isNotEmpty()) add(SearchResultGroup(LOCAL, "本地", localItems))
+        if (localItems.isNotEmpty()) add(SearchResultGroup(LOCAL, "片库", localItems))
         addAll(others)
     }
 

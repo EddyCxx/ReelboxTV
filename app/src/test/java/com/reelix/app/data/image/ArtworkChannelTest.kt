@@ -8,11 +8,10 @@ import org.junit.Test
 
 class ArtworkChannelTest {
 
-    @Test fun `默认包含豆瓣Streamx与TVmaze且启用状态跟随发行配置`() {
+    @Test fun `默认包含豆瓣Streamx与TVmaze且全部默认开启`() {
         val defaults = ArtworkChannel.defaults()
         assertEquals(listOf("DOUBAN", "STREAMX", "TVMAZE"), defaults.map { it.kind })
-        // 有设置入口时默认关闭（用户逐个开启）；无入口时默认开启。
-        assertEquals(com.reelix.app.BuildConfig.PUBLIC_BUILD, defaults.all { it.enabled })
+        assertTrue(defaults.all { it.enabled })
         assertEquals("豆瓣", defaults[0].displayName)
         assertEquals("Streamx", defaults[1].displayName)
         assertEquals("TVmaze", defaults[2].displayName)
