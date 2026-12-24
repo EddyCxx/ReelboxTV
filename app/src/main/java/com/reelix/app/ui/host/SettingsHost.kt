@@ -105,6 +105,17 @@ internal fun SettingsHost(
                                         client.login(candidate.embyUser, candidate.embyPass).getOrThrow()
                                         ConnectionTestResult(true, "Emby/Jellyfin 连接成功")
                                     }
+                                    "SMB" -> {
+                                        val client = com.reelix.app.data.smb.SmbClient(
+                                            host = candidate.smbHost,
+                                            shareName = candidate.smbShare,
+                                            basePath = candidate.smbPath,
+                                            username = candidate.smbUser,
+                                            password = candidate.smbPass,
+                                        )
+                                        client.login(candidate.smbUser, candidate.smbPass).getOrThrow()
+                                        ConnectionTestResult(true, "SMB 连接成功")
+                                    }
                                     else -> {
                                         val client = AlistClient(baseUrl = candidate.alistUrl)
                                         client.login(candidate.alistUser, candidate.alistPass).getOrThrow()

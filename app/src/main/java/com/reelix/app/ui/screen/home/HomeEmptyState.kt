@@ -27,6 +27,9 @@ fun hasAnyMediaSourceConfigured(
     webdavUrl: String,
     embyEnabled: Boolean,
     embyUrl: String,
+    smbEnabled: Boolean = false,
+    smbHost: String = "",
+    smbShare: String = "",
     onlineSiteCount: Int = 0,
     libraryItemCount: Int = 0,
 ): Boolean {
@@ -35,5 +38,6 @@ fun hasAnyMediaSourceConfigured(
     if (alistEnabled && alistUrl.isNotBlank()) return true
     if (webdavEnabled && webdavUrl.isNotBlank()) return true
     if (embyEnabled && embyUrl.isNotBlank()) return true
+    if (smbEnabled && smbHost.isNotBlank() && smbShare.isNotBlank()) return true
     return false
 }

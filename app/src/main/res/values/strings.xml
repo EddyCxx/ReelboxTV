@@ -81,6 +81,9 @@
     <string name="player_watching_to">看到第 %1$d 集</string>
     <string name="player_loading">正在打开…</string>
     <string name="player_error">播放失败</string>
+    <string name="player_auto_next_title">即将播放下一集：%1$s</string>
+    <string name="player_auto_next_hint">%1$d 秒后自动连播 · 按确认立即播放 / 按返回取消</string>
+    <string name="player_vlc_buffering">正在同步画面…</string>
     <string name="player_resolving">正在获取播放地址…</string>
     <string name="player_no_url">该集没有可用播放地址</string>
     <string name="player_default_route">默认线路</string>
@@ -394,6 +397,10 @@
     <string name="settings_library_alist">Alist</string>
     <string name="settings_library_webdav">WebDAV</string>
     <string name="settings_library_emby">Emby / Jellyfin</string>
+    <string name="settings_library_smb">SMB</string>
+    <string name="settings_smb_host">主机地址 / IP</string>
+    <string name="settings_smb_share">共享名</string>
+    <string name="settings_smb_path">目录路径</string>
     <string name="settings_address">服务地址</string>
     <string name="settings_username">用户名</string>
     <string name="settings_password">密码</string>

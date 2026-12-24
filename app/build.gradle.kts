@@ -31,8 +31,8 @@ android {
         applicationId = "com.reelix.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 100
-        versionName = "0.3.76"
+        versionCode = 101
+        versionName = "0.3.77"
         if (coexistTest) {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
@@ -188,6 +188,8 @@ dependencies {
     implementation(libs.gson)
     // 二维码生成（夸克扫码登录）
     implementation(libs.zxing)
+    // SMB2/3 局域网共享片库支持
+    implementation(libs.smbj)
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)

@@ -139,6 +139,13 @@
 # Media3 的可选解码器/网络库按设备能力加载，未接入的会报 missing class
 -dontwarn androidx.media3.**
 
+# smbj / mbassy 引用的桌面端可选类（Android 不包含）
+-dontwarn javax.el.**
+-dontwarn org.ietf.jgss.**
+-keepclassmembers class com.hierynomus.smbj.** {
+    @net.engio.mbassy.listener.Handler *;
+}
+
 
 # ------------------------------------------------------------
 # 已删除的规则（2026-11-09）

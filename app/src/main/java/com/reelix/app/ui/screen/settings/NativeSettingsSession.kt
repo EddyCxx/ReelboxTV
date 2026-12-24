@@ -16,7 +16,7 @@ class NativeSettingsDraft {
 
 class NativeSettingsSession {
     var section = NativeSettingsSection.LIBRARY
-    /** Which source panel the library page shows: alist / webdav / emby. */
+    /** Which source panel the library page shows: alist / webdav / emby / smb. */
     var librarySourceTab: String = "alist"
     var inContent = false
     var focusKey = "rail:LIBRARY"

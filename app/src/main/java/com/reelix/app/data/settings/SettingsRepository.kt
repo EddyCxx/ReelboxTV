@@ -52,6 +52,7 @@ class SettingsRepository(context: Context) {
         val alistEnabled: Boolean = true,
         val webdavEnabled: Boolean = false,
         val embyEnabled: Boolean = false,
+        val smbEnabled: Boolean = false,
         val webdavUrl: String = "",
         val webdavUser: String = "",
         val webdavPass: String = "",
@@ -59,6 +60,11 @@ class SettingsRepository(context: Context) {
         val embyApiKey: String = "",
         val embyUser: String = "",
         val embyPass: String = "",
+        val smbHost: String = "",
+        val smbShare: String = "",
+        val smbPath: String = "/",
+        val smbUser: String = "",
+        val smbPass: String = "",
 
         // TVBox 源
         /** 订阅配置地址，空表示未配置 */
@@ -147,6 +153,7 @@ class SettingsRepository(context: Context) {
         alistEnabled = prefs.getBoolean(KEY_ALIST_ENABLED, true),
         webdavEnabled = prefs.getBoolean(KEY_WEBDAV_ENABLED, false),
         embyEnabled = prefs.getBoolean(KEY_EMBY_ENABLED, false),
+        smbEnabled = prefs.getBoolean(KEY_SMB_ENABLED, false),
         webdavUrl = prefs.getString(KEY_WEBDAV_URL, "") ?: "",
         webdavUser = prefs.getString(KEY_WEBDAV_USER, "") ?: "",
         webdavPass = prefs.getString(KEY_WEBDAV_PASS, "") ?: "",
@@ -154,6 +161,11 @@ class SettingsRepository(context: Context) {
         embyApiKey = prefs.getString(KEY_EMBY_API_KEY, "") ?: "",
         embyUser = prefs.getString(KEY_EMBY_USER, "") ?: "",
         embyPass = prefs.getString(KEY_EMBY_PASS, "") ?: "",
+        smbHost = prefs.getString(KEY_SMB_HOST, "") ?: "",
+        smbShare = prefs.getString(KEY_SMB_SHARE, "") ?: "",
+        smbPath = prefs.getString(KEY_SMB_PATH, "/") ?: "/",
+        smbUser = prefs.getString(KEY_SMB_USER, "") ?: "",
+        smbPass = prefs.getString(KEY_SMB_PASS, "") ?: "",
         tvboxConfigUrl = tvboxUrl,
         savedSubscriptions = subscriptions,
         keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
@@ -194,6 +206,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_ALIST_ENABLED, next.alistEnabled)
             .putBoolean(KEY_WEBDAV_ENABLED, next.webdavEnabled)
             .putBoolean(KEY_EMBY_ENABLED, next.embyEnabled)
+            .putBoolean(KEY_SMB_ENABLED, next.smbEnabled)
             .putString(KEY_WEBDAV_URL, next.webdavUrl)
             .putString(KEY_WEBDAV_USER, next.webdavUser)
             .putString(KEY_WEBDAV_PASS, next.webdavPass)
@@ -201,6 +214,11 @@ class SettingsRepository(context: Context) {
             .putString(KEY_EMBY_API_KEY, next.embyApiKey)
             .putString(KEY_EMBY_USER, next.embyUser)
             .putString(KEY_EMBY_PASS, next.embyPass)
+            .putString(KEY_SMB_HOST, next.smbHost)
+            .putString(KEY_SMB_SHARE, next.smbShare)
+            .putString(KEY_SMB_PATH, next.smbPath)
+            .putString(KEY_SMB_USER, next.smbUser)
+            .putString(KEY_SMB_PASS, next.smbPass)
             .putString(KEY_TVBOX_URL, next.tvboxConfigUrl)
             .putString(KEY_SUBSCRIPTIONS, encodeSubscriptions(next.savedSubscriptions))
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
@@ -262,6 +280,12 @@ class SettingsRepository(context: Context) {
         private const val KEY_EMBY_API_KEY = "emby_api_key"
         private const val KEY_EMBY_USER = "emby_user"
         private const val KEY_EMBY_PASS = "emby_pass"
+        private const val KEY_SMB_ENABLED = "library_smb_enabled"
+        private const val KEY_SMB_HOST = "smb_host"
+        private const val KEY_SMB_SHARE = "smb_share"
+        private const val KEY_SMB_PATH = "smb_path"
+        private const val KEY_SMB_USER = "smb_user"
+        private const val KEY_SMB_PASS = "smb_pass"
         private const val KEY_TVBOX_URL = "tvbox_url"
         private const val KEY_SUBSCRIPTIONS = "tvbox_subscriptions"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"

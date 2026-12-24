@@ -49,17 +49,10 @@ data class ArtworkChannel(
             ArtworkChannel(ArtworkChannelKind.DOUBAN.name, enabled, baseUrl)
 
         /**
-         * 内置渠道默认值。
-         *
-         * 有设置入口时全部关闭，由用户逐个开启；
-         * 无设置入口时默认开启三个公开渠道（豆瓣 / Streamx / TVmaze）。
+         * 内置渠道默认值：默认开启三个公开渠道（豆瓣 / Streamx / TVmaze）。
          */
         fun defaults(): List<ArtworkChannel> =
-            if (com.reelix.app.BuildConfig.PUBLIC_BUILD) {
-                listOf(douban(true), streamx(true), tvmaze(true))
-            } else {
-                listOf(douban(), streamx(), tvmaze())
-            }
+            listOf(douban(true), streamx(true), tvmaze(true))
     }
 }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -220,6 +221,11 @@ fun PlayerScreen(
     // 正在编辑片头还是片尾；null = 非编辑态
     var skipEditing by remember { mutableStateOf<SkipField?>(null) }
 
+    // ---- 播完自动连播倒计时（5 秒）----
+    var autoNextEpisode by remember(routeIndex, episode?.playId) { mutableStateOf<Episode?>(null) }
+    var autoNextSecondsLeft by remember(routeIndex, episode?.playId) { mutableIntStateOf(0) }
+    var autoNextDismissed by remember(routeIndex, episode?.playId) { mutableStateOf(false) }
+
     val player: PlaybackEngine = remember(decoderMode, engineKind, appliedVlcSubtitleSize) {
         try {
             when (engineKind) {
@@ -363,6 +369,12 @@ fun PlayerScreen(
      *   在 onPreviewKeyEvent 里按 KeyDown 直接判定，时序确定。
      */
     fun handleBack(): Boolean {
+        if (autoNextEpisode != null) {
+            autoNextEpisode = null
+            autoNextSecondsLeft = 0
+            autoNextDismissed = true
+            return true
+        }
         if (skipEditing != null) {
             skipEditing = null
             return true
@@ -390,6 +402,8 @@ fun PlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> player.pause()
+                Lifecycle.Event.ON_STOP -> player.onHostStop()
+                Lifecycle.Event.ON_START -> player.onHostStart()
                 Lifecycle.Event.ON_DESTROY -> player.release()
                 else -> Unit
             }
@@ -433,6 +447,22 @@ fun PlayerScreen(
                 if (state == Player.STATE_READY) {
                     durationMs = player.duration.coerceAtLeast(0)
                     error = null
+                    if (autoNextEpisode != null) {
+                        autoNextEpisode = null
+                        autoNextSecondsLeft = 0
+                    }
+                } else if (state == Player.STATE_BUFFERING && autoNextEpisode != null) {
+                    autoNextEpisode = null
+                    autoNextSecondsLeft = 0
+                } else if (state == Player.STATE_ENDED && !autoNextDismissed && error == null) {
+                    val next = nextEpisodeInRoute(
+                        current = episode,
+                        routeEpisodes = detail.routes.getOrNull(routeIndex)?.episodes.orEmpty(),
+                    )
+                    if (next != null) {
+                        autoNextEpisode = next
+                        autoNextSecondsLeft = AUTO_NEXT_COUNTDOWN_SECONDS
+                    }
                 }
             }
 
@@ -776,6 +806,29 @@ fun PlayerScreen(
         if (seekFeedback != null) { delay(900); seekFeedback = null }
     }
 
+    val switchToNextEpisodeAction: (Episode) -> Unit = { next ->
+        autoNextEpisode = null
+        autoNextSecondsLeft = 0
+        fallbackTracker.value = PlaybackFallbackTracker()
+        manualEngineLocked = false
+        engineKind = preferredEngineKind
+        episode = next
+        episodesVisible = false
+        playerMenuOpen = false
+        controlsVisible = false
+    }
+
+    LaunchedEffect(autoNextEpisode) {
+        val next = autoNextEpisode ?: return@LaunchedEffect
+        for (sec in AUTO_NEXT_COUNTDOWN_SECONDS downTo 1) {
+            autoNextSecondsLeft = sec
+            delay(1_000)
+        }
+        if (autoNextEpisode == next) {
+            switchToNextEpisodeAction(next)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -785,6 +838,27 @@ fun PlayerScreen(
                 // 按键怎么分流全在 KeyRouting 里，这里只负责执行副作用。
                 // 规则本身有单测（KeyRoutingTest），电视上只需要验焦点框怎么走。
                 val isBackLike = event.key == Key.Back || event.key == Key.Escape
+                val isConfirmLike = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                if (autoNextEpisode != null && (isBackLike || isConfirmLike)) {
+                    when (
+                        resolveAutoNextKey(
+                            countdownActive = true,
+                            isKeyDown = event.type == KeyEventType.KeyDown,
+                            isConfirm = isConfirmLike,
+                            isBack = isBackLike,
+                            repeatCount = event.nativeKeyEvent.repeatCount,
+                        )
+                    ) {
+                        AutoNextKeyAction.PLAY_NOW -> autoNextEpisode?.let(switchToNextEpisodeAction)
+                        AutoNextKeyAction.CANCEL -> {
+                            autoNextEpisode = null
+                            autoNextSecondsLeft = 0
+                            autoNextDismissed = true
+                        }
+                        AutoNextKeyAction.IGNORE -> Unit
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 if (isBackLike) {
                     // 只在按下时处理，抬起直接吃掉，避免走系统默认返回
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) handleBack()
@@ -1307,6 +1381,56 @@ fun PlayerScreen(
                 startedAt = resolveStartedAt,
                 opening = !isResolving,
             )
+        } else if (engineKind == EngineKind.VLC && bufferingSince > 0L && error == null) {
+            // 仅 VLC seek/续播等待新帧上屏期间显示轻缓冲提示，不改变 Exo/系统播放器行为且不抢焦点。
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(12.dp))
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = RxColors.Accent,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.player_vlc_buffering),
+                        style = RxType.CardMeta.copy(fontSize = 14.sp),
+                        color = RxColors.TextPrimary,
+                    )
+                }
+            }
+        }
+
+        // ---- 播完自动连播 5 秒倒计时提示（纯展示不抢焦点） ----
+        autoNextEpisode?.takeIf { error == null }?.let { next ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(end = 36.dp, bottom = 36.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.82f), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.player_auto_next_title, playerEpisodeOptionLabel(next)),
+                        style = RxType.CardMeta.copy(fontSize = 15.sp),
+                        color = RxColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.player_auto_next_hint, autoNextSecondsLeft.coerceAtLeast(1)),
+                        style = RxType.CardMeta.copy(fontSize = 12.sp),
+                        color = RxColors.TextSecondary,
+                    )
+                }
+            }
         }
 
         // ---- 错误提示 ----
