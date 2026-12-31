@@ -126,8 +126,8 @@ Reelbox 由个人业余维护：代码开源、免费使用，没有任何付费
 如果它确实帮你省了时间、看得更舒服，欢迎扫码请作者喝杯咖啡；不捐也完全不影响使用。
 
 | 支付宝 | 微信 |
-| --- | --- |
-| ![](assets/donate/alipay.png) | ![](assets/donate/wechat.png) |
+| :---: | :---: |
+| <img src="assets/donate/alipay.png" width="220" alt="支付宝" /> | <img src="assets/donate/wechat.png" width="220" alt="微信" /> |
 
 也欢迎 Star、提 Issue 或反馈兼容性问题，这些同样是实实在在的帮助。
 
