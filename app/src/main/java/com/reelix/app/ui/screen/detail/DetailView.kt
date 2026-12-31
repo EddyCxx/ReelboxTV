@@ -94,6 +94,10 @@ class DetailView(
     /** 从播放器返回后要还原的选集卡；只有真正拿到焦点后才会清掉。 */
     private var pendingEpisodeFocusKey: String? = null
     private var episodeFocusLoopRunning = false
+    private var episodeFocusRunnable: Runnable? = null
+    private var episodeFocusGeneration = 0
+    /** 外部（MainActivity）监听用户按键或离开页面取消恢复焦点，同步终止 LaunchedEffect 轮询。 */
+    var onEpisodeFocusRestoreCancelled: (() -> Unit)? = null
     /** 线路 chip 的"聚焦即切换"延迟任务；快速划过时不触发整页重渲染。 */
     private var pendingRouteSelectView: View? = null
     private var pendingRouteSelect: Runnable? = null
@@ -139,9 +143,9 @@ class DetailView(
         if (!hasWindowFocus) return
         post {
             val workId = detail?.item?.id ?: return@post
-            if (episodeRow.focusKey(key)) {
-                pendingEpisodeFocusKey = null
-                EpisodeFocusSession.forget(workId)
+            val target = EpisodeFocusSession.lastTarget(workId)
+            if (pendingEpisodeFocusKey == key && episodeRow.focusTarget(key, target?.slotKey, target?.episodeIndex)) {
+                cancelPendingEpisodeFocusRestore(forgetSession = true)
             }
         }
     }
@@ -156,6 +160,15 @@ class DetailView(
     private var swallowDeleteBackUp = false
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in intArrayOf(
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+            )
+        ) {
+            cancelPendingEpisodeFocusRestore(forgetSession = true)
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (event.action == KeyEvent.ACTION_DOWN && (deleteEpisode != null || swallowDeleteBackUp)) {
                 if (event.repeatCount == 0 && deleteEpisode != null) exitDeleteMode()
@@ -324,6 +337,7 @@ class DetailView(
     }
 
     override fun onDetachedFromWindow() {
+        cancelPendingEpisodeFocusRestore(forgetSession = false)
         sectionPopupEpoch++
         themeBinding?.dispose()
         backdrop.onArtworkChanged = null
@@ -401,6 +415,7 @@ class DetailView(
             0x14FFFFFF, 0x33FFFFFF, context.vDp(6), context.vDp(2), ViewTheme.focusRing,
         )
         setOnClickListener {
+            cancelPendingEpisodeFocusRestore(forgetSession = true)
             detail?.let { value ->
                 EpisodeOrderSession.set(value.item.id, !EpisodeOrderSession.reversed(value.item.id))
                 render(value, loadingRoutes = false, finished = finished)
@@ -423,8 +438,18 @@ class DetailView(
     private val episodeRow: EpisodeRowView = EpisodeRowView(
         context = context,
         onPlay = { ep ->
+            cancelPendingEpisodeFocusRestore(forgetSession = false)
             // 记住是从哪张选集卡（含线路与目录）进的播放器，无论成功或失败，返回时都把焦点还给这张卡。
-            detail?.item?.id?.let { EpisodeFocusSession.remember(it, episodeKey(ep), currentRoute()?.name, folder) }
+            detail?.item?.id?.let {
+                EpisodeFocusSession.remember(
+                    workId = it,
+                    key = episodeKey(ep),
+                    routeName = currentRoute()?.name,
+                    folderId = folder,
+                    slotKey = com.reelix.app.player.episodeSlotKey(ep),
+                    episodeIndex = ep.index,
+                )
+            }
             playbackRoute()?.let { onPlay(it, ep) }
         },
         onExitUp = { onEpisodeUp() },
@@ -974,6 +999,8 @@ class DetailView(
                 preferredEpisodeKey = preferred,
                 currentEpisodeIndex = current,
                 lastEpisodeIndex = item.lastEpisode,
+                focusSlotKey = focusTarget?.slotKey,
+                focusEpisodeIndex = focusTarget?.episodeIndex,
             )
             episodeRow.submit(shown, current, item.progress, select)
             pendingVersionKey?.let { episodeRow.selectKey(it); pendingVersionKey = null }
@@ -1009,12 +1036,22 @@ class DetailView(
         if (isNew) {
             val epoch = sectionPopupEpoch
             val restoreKey = EpisodeFocusSession.last(item.id)
+            val gen = episodeFocusGeneration
             post {
+                if (gen != episodeFocusGeneration) return@post
                 if (isAttachedToWindow && detail.item.id == this.detail?.item?.id &&
                     epoch == sectionPopupEpoch && sectionPopup?.isShowing != true) {
                     // 从播放器返回时先把焦点还给刚播过的那张卡，
                     // 否则顶部「继续播放」会被默认焦点抢走。
-                    if (restoreKey != null) scheduleEpisodeFocusRestore(restoreKey) else focusFirst()
+                    if (restoreKey != null) {
+                        if (EpisodeFocusSession.last(item.id) == restoreKey) {
+                            scheduleEpisodeFocusRestore(restoreKey)
+                        } else {
+                            return@post
+                        }
+                    } else {
+                        focusFirst()
+                    }
                 }
             }
         }
@@ -1308,6 +1345,7 @@ class DetailView(
             updateRouteChips()
             return
         }
+        cancelPendingEpisodeFocusRestore(forgetSession = true)
         val source = if (routeSelectionActive) routeEpisode ?: routeAnchor
             else currentRoute()?.episodes?.firstOrNull { episodeKey(it) == episodeRow.selectedKey() }
         routeAnchor = source
@@ -1453,17 +1491,33 @@ class DetailView(
     }
 
     /**
+     * 统一取消待恢复的选集卡焦点：停止轮询、作废挂起帧回调，并按需清除会话记录与通知外层。
+     */
+    fun cancelPendingEpisodeFocusRestore(forgetSession: Boolean = true) {
+        val hadPending = pendingEpisodeFocusKey != null || episodeFocusLoopRunning
+        pendingEpisodeFocusKey = null
+        episodeFocusGeneration++
+        episodeFocusRunnable?.let(::removeCallbacks)
+        episodeFocusRunnable = null
+        episodeFocusLoopRunning = false
+        episodeRow.cancelPendingFocus()
+        if (forgetSession) {
+            detail?.item?.id?.let(EpisodeFocusSession::forget)
+        }
+        if (hadPending || forgetSession) onEpisodeFocusRestoreCancelled?.invoke()
+    }
+
+    /**
      * 从播放页返回时把焦点还给刚才那张选集卡，方便直接按"下一集"。
-     * 没有记录（例如从顶部播放键进入）就返回 false，交给默认行为。
+     * 没有记录或已被用户方向键取消时返回 true，通知外层停止重试。
      */
     fun focusLastPlayedEpisode(): Boolean {
         val workId = detail?.item?.id ?: return false
-        val key = pendingEpisodeFocusKey ?: EpisodeFocusSession.last(workId) ?: return false
+        val target = EpisodeFocusSession.lastTarget(workId)
+        val key = pendingEpisodeFocusKey ?: target?.episodeKey ?: return true
         if (episodeRow.visibility != View.VISIBLE) return false
-        if (episodeRow.focusKey(key)) {
-            pendingEpisodeFocusKey = null
-            // 一次性：真正拿到焦点才清掉，下次重新进详情页仍回到顶部播放键。
-            EpisodeFocusSession.forget(workId)
+        if (episodeRow.focusTarget(key, target?.slotKey, target?.episodeIndex)) {
+            cancelPendingEpisodeFocusRestore(forgetSession = true)
             return true
         }
         scheduleEpisodeFocusRestore(key)
@@ -1479,28 +1533,35 @@ class DetailView(
         pendingEpisodeFocusKey = key
         if (episodeFocusLoopRunning) return
         episodeFocusLoopRunning = true
+        val generation = ++episodeFocusGeneration
         fun step(remaining: Int) {
-            if (pendingEpisodeFocusKey != key) {
+            if (generation != episodeFocusGeneration || pendingEpisodeFocusKey != key) {
                 episodeFocusLoopRunning = false
+                episodeFocusRunnable = null
                 return
             }
             val workId = detail?.item?.id
-            if (workId != null && episodeRow.visibility == View.VISIBLE && episodeRow.focusKey(key)) {
-                pendingEpisodeFocusKey = null
-                episodeFocusLoopRunning = false
-                EpisodeFocusSession.forget(workId)
+            val target = workId?.let(EpisodeFocusSession::lastTarget)
+            if (workId != null && episodeRow.visibility == View.VISIBLE &&
+                episodeRow.focusTarget(key, target?.slotKey, target?.episodeIndex)) {
+                cancelPendingEpisodeFocusRestore(forgetSession = true)
                 return
             }
             if (remaining <= 0) {
                 pendingEpisodeFocusKey = null
                 episodeFocusLoopRunning = false
+                episodeFocusRunnable = null
                 // 兜底：别让焦点悬空，至少回到播放键。
                 if (findFocus() == null) focusFirst()
                 return
             }
-            postDelayed({ step(remaining - 1) }, 50L)
+            val next = Runnable { step(remaining - 1) }
+            episodeFocusRunnable = next
+            postDelayed(next, 50L)
         }
-        post { step(60) }
+        val initial = Runnable { step(60) }
+        episodeFocusRunnable = initial
+        post(initial)
     }
 
     override fun saveFocusIndex(): Int = 0

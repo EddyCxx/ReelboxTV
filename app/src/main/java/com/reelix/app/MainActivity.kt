@@ -371,6 +371,21 @@ private fun ReelboxRoot(
     val heroFocus = remember { FocusRequester() }
     var topBarInitialFocusPending by remember { mutableStateOf(true) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<com.reelix.app.data.update.AppReleaseInfo?>(null) }
+    LaunchedEffect(Unit) {
+        if (!BuildConfig.PUBLIC_BUILD) return@LaunchedEffect
+        val last = com.reelix.app.data.update.AppUpdateChecker.lastAutoCheckAt(context)
+        if (!com.reelix.app.data.update.AppUpdateChecker.shouldRunAutoCheck(last, System.currentTimeMillis())) {
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(4_000)
+        com.reelix.app.data.update.AppUpdateChecker.markAutoCheckNow(context)
+        com.reelix.app.data.update.AppUpdateChecker.fetchLatestRelease().onSuccess { release ->
+            if (com.reelix.app.data.update.AppUpdateChecker.isNewerVersion(BuildConfig.VERSION_NAME, release.tagName)) {
+                availableUpdate = release
+            }
+        }
+    }
     var exitReturnToTopBar by remember { mutableStateOf(false) }
     var exitReturnFocusView by remember { mutableStateOf<android.view.View?>(null) }
     val hostRootView = LocalView.current
@@ -521,6 +536,8 @@ private fun ReelboxRoot(
     }
 
     val nativeTheme = remember(settings.appearance.layoutTheme) { NativeThemeRegistry.create(settings.appearance.layoutTheme) }
+    // 「立体海报」是首页-only 主题：详情与顶部导航保持默认布局。
+    val nonHomeTheme = nativeTheme?.takeUnless { it.id == NativeThemeId.COVERFLOW }
     LaunchedEffect(settings.appearance) {
         val safe = TopDest.valueOf(settings.appearance.safePage(dest.name))
         if (safe != dest) {
@@ -783,6 +800,11 @@ private fun ReelboxRoot(
     // 每次重组都会执行，不该放 Application 级初始化）。
 
     val progressRepo = remember { ProgressRepository.create(context) }
+    LaunchedEffect(progressRepo) {
+        if (BuildConfig.COEXIST_TEST) {
+            runCatching { com.reelix.app.data.repo.DemoHistory.seedIfEmpty(progressRepo) }
+        }
+    }
     val mediaCacheRepo = remember(progressRepo, libraryRepo) {
         MediaCacheRepository(context, progressRepo, libraryRepo)
     }
@@ -1284,7 +1306,7 @@ private fun ReelboxRoot(
                     settingsRepo = settingsRepo,
                     progressMap = progressMap,
                     progressRepo = progressRepo,
-                    nativeTheme = nativeTheme,
+                    nativeTheme = nonHomeTheme,
                     onExitUp = { topBarViewRef?.focusCurrent() },
                     onPlay = { playing = it },
                     onOpenItem = {
@@ -1293,7 +1315,10 @@ private fun ReelboxRoot(
                     },
                     onChangeArtwork = { changeLibraryArtwork(it) },
                     onAdvanceHistoryPastDeleted = { entry, ep -> advanceHistoryPastDeleted(entry, ep) },
-                    onViewRef = { detailViewRef = it },
+                    onViewRef = {
+                        it?.onEpisodeFocusRestoreCancelled = { restoreDetailEpisodeFocus = false }
+                        detailViewRef = it
+                    },
                 )
             }
 
@@ -1699,7 +1724,7 @@ private fun ReelboxRoot(
             }
         }
         if (playing == null && !showSettings && !showPanLogin && !showPanAuth &&
-            com.reelix.app.ui.theme.layout.showTopNavigation(detailItem != null, nativeTheme?.id)) {
+            com.reelix.app.ui.theme.layout.showTopNavigation(detailItem != null, nonHomeTheme?.id)) {
             val chromeShape = remember {
                 GenericShape { size, _ ->
                     addRect(Rect(0f, 0f, size.width, (size.width * 112f / 1920f).coerceAtMost(size.height)))
@@ -1740,7 +1765,7 @@ private fun ReelboxRoot(
                 },
                 onRelease = { view -> if (topBarViewRef === view) topBarViewRef = null },
                 update = { view ->
-                    view.setTheme(nativeTheme)
+                    view.setTheme(nonHomeTheme)
                     view.setAppearance(settings.appearance)
                     view.setCurrent(dest)
                     view.focusSwitchEnabled = detailItem == null && playing == null && !showSettings && !showExitConfirm
@@ -1798,6 +1823,77 @@ private fun ReelboxRoot(
                             }
                         }
                         homeViewRef?.freezeFocusReset = false
+                    }
+                },
+            )
+        }
+        availableUpdate?.let { release ->
+            var downloading by remember(release.tagName) { mutableStateOf(false) }
+            var statusMsg by remember(release.tagName) { mutableStateOf("") }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { if (!downloading) availableUpdate = null },
+                title = {
+                    androidx.compose.material3.Text(
+                        context.getString(R.string.update_dialog_title, release.tagName),
+                    )
+                },
+                text = {
+                    androidx.compose.foundation.layout.Column {
+                        androidx.compose.material3.Text(
+                            release.notes.ifBlank { release.title }.take(600),
+                        )
+                        if (statusMsg.isNotBlank()) {
+                            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(10.dp))
+                            androidx.compose.material3.Text(
+                                text = statusMsg,
+                                color = com.reelix.app.ui.theme.RxColors.Accent,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        enabled = !downloading,
+                        onClick = {
+                            if (!com.reelix.app.data.update.AppUpdateInstaller.canInstallPackages(context)) {
+                                statusMsg = context.getString(R.string.update_install_permission_hint)
+                                com.reelix.app.data.update.AppUpdateInstaller.openInstallPermissionSettings(context)
+                                return@TextButton
+                            }
+                            downloading = true
+                            statusMsg = context.getString(R.string.update_downloading, 0)
+                            scope.launch {
+                                val res = com.reelix.app.data.update.AppUpdateInstaller.downloadApk(context, release) { pct ->
+                                    statusMsg = context.getString(R.string.update_downloading, pct)
+                                }
+                                downloading = false
+                                res.onSuccess { file ->
+                                    com.reelix.app.data.update.AppUpdateInstaller.launchInstaller(context, file)
+                                        .onSuccess { availableUpdate = null }
+                                        .onFailure { err ->
+                                            statusMsg = context.getString(
+                                                R.string.settings_check_update_failed,
+                                                err.message?.take(60).orEmpty(),
+                                            )
+                                        }
+                                }.onFailure { err ->
+                                    statusMsg = context.getString(
+                                        R.string.settings_check_update_failed,
+                                        err.message?.take(60).orEmpty(),
+                                    )
+                                }
+                            }
+                        },
+                    ) {
+                        androidx.compose.material3.Text(context.getString(R.string.update_dialog_now))
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        enabled = !downloading,
+                        onClick = { availableUpdate = null },
+                    ) {
+                        androidx.compose.material3.Text(context.getString(R.string.update_dialog_later))
                     }
                 },
             )

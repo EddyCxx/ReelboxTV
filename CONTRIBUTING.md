@@ -11,7 +11,7 @@
 
 - 用 Bug 模板填写设备型号、Android 版本、App 版本、复现步骤
 - **不要**附带订阅地址、Cookie、账号、二维码或任何私有令牌
-- 安全问题请走 [Security → Report a vulnerability](https://github.com/Eddyyyyyyyyyyyyyy/Reelbox/security/advisories/new)，不要开公开 Issue
+- 安全问题请走 [Security → Report a vulnerability](https://github.com/EddyCxx/ReelboxTV/security/advisories/new)，不要开公开 Issue
 
 ## 提 PR
 

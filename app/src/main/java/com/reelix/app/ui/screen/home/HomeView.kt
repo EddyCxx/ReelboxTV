@@ -18,12 +18,16 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
+import android.os.Handler
+import android.os.Looper
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import coil.dispose
+import coil.imageLoader
 import coil.load
+import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
 import com.reelix.app.data.db.PlayProgressEntity
@@ -75,10 +79,17 @@ class HomeView(
     private var collectionSort = HomeCollectionSort.entries.firstOrNull { it.name == collectionMemory.key } ?: HomeCollectionSort.ACTIVITY
     private var shownHistory = emptyList<PlayProgressEntity>()
     private var shownLibrary = emptyList<HomeCollectionItem>()
+    private val isCoverFlow: Boolean get() = theme?.id == NativeThemeId.COVERFLOW
+    private var selectedHistoryIndex = 0
+    private var selectedHistoryKey: String? = null
+    private fun selectedHistoryEntry(): PlayProgressEntity? =
+        history.firstOrNull { it.mediaId == selectedHistoryKey }
+            ?: history.getOrNull(selectedHistoryIndex)
+            ?: history.firstOrNull()
     private val hero = HeroView(
         context = context,
-        onPlay = { history.firstOrNull()?.let(onPlay) },
-        onDetail = { history.firstOrNull()?.let(onOpenDetail) },
+        onPlay = { selectedHistoryEntry()?.let(onPlay) },
+        onDetail = { selectedHistoryEntry()?.let(onOpenDetail) },
         onExitTop = onExitTop,
     )
     private val content = LinearLayout(context)
@@ -92,16 +103,22 @@ class HomeView(
         onExitUp = {
             if (!deleteMode) {
                 setHistoryMode(false)
-                if (theme?.id == NativeThemeId.GALLERY) collectionHeader.focusSelected() else hero.focusPlay()
+                when (theme?.id) {
+                    NativeThemeId.GALLERY -> collectionHeader.focusSelected()
+                    NativeThemeId.COVERFLOW -> onExitTop()
+                    else -> hero.focusPlay()
+                }
             }
         },
         canExitUp = { !deleteMode },
-        onFocusedIndexChange = {
+        onFocusedIndexChange = { index ->
             if (theme == null) setHistoryMode(true) else browse.section = "history"
+            if (isCoverFlow) selectHistory(index)
         },
         memory = browse,
         onExitDown = when (theme?.id) {
             NativeThemeId.GALLERY -> ({ focusRecent() })
+            NativeThemeId.COVERFLOW -> null
             null -> null
             else -> ({ setHistoryMode(true) })
         },
@@ -372,6 +389,7 @@ class HomeView(
         deleteMode = false
         pendingDeletes.clear()
         themeBinding?.dispose()
+        hero.cancelArtwork()
         animator?.cancel()
         viewTreeObserver.removeOnGlobalFocusChangeListener(focusWatcher)
         super.onDetachedFromWindow()
@@ -444,6 +462,8 @@ class HomeView(
             backdropUrl = entry.item.backdrop, subtitle = listOfNotNull(entry.item.year?.toString(),
                 entry.item.kind.label.takeIf { it.isNotBlank() }).joinToString(" · ")) })
         if (effectiveHistory.isEmpty()) {
+            selectedHistoryIndex = 0
+            selectedHistoryKey = null
             grid.submit(emptyList())
             hero.visibility = GONE
             content.visibility = GONE
@@ -474,8 +494,19 @@ class HomeView(
         content.visibility = VISIBLE
         empty.visibility = GONE
 
-        val heroEntry = effectiveHistory.first()
-        hero.render(heroEntry)
+        selectedHistoryIndex = if (isCoverFlow) {
+            effectiveHistory.indexOfFirst { it.mediaId == selectedHistoryKey }
+                .takeIf { it >= 0 }
+                ?: browse.index.coerceIn(effectiveHistory.indices)
+        } else 0
+        selectedHistoryKey = effectiveHistory[selectedHistoryIndex].mediaId
+        val heroEntry = effectiveHistory[selectedHistoryIndex]
+        if (isCoverFlow) {
+            grid.setCoverFlowEnabled(!deleteMode)
+            hero.renderCoverFlow(heroEntry, coverFlowNeighbors(selectedHistoryIndex))
+        } else {
+            hero.render(heroEntry)
+        }
         if (theme?.id == NativeThemeId.SIDEBAR) hero.hideResumeExtras()
         headerCount.text = "${effectiveHistory.size} 部"
 
@@ -510,6 +541,7 @@ class HomeView(
 
     /** Restore a history-poster entry even when the recreated page briefly focused Hero. */
     fun restoreHistoryFocus(index: Int) {
+        if (isCoverFlow && history.isNotEmpty()) selectHistory(index)
         browse.section = "history"
         if (theme != null) browse.expanded = true
         grid.autoFocusEnabled = true
@@ -518,7 +550,7 @@ class HomeView(
     }
 
     private fun updateTheme() {
-        val entry = history.firstOrNull()
+        val entry = if (isCoverFlow) selectedHistoryEntry() else history.firstOrNull()
         themeBinding?.update(HomeThemeState(history.isNotEmpty(), initialLoading, historyMode,
             !entry?.backdropUrl.isNullOrBlank(), !entry?.posterUrl.isNullOrBlank() || !entry?.posterRes.isNullOrBlank(),
             libraryItems.isNotEmpty(), posterColumns))
@@ -527,6 +559,16 @@ class HomeView(
 
     private fun handleClick(key: String) {
         val entry = history.firstOrNull { it.mediaId == key } ?: return
+        if (isCoverFlow && !deleteMode && key != selectedHistoryKey) {
+            val index = history.indexOfFirst { it.mediaId == key }
+            if (index >= 0) {
+                browse.section = "history"
+                selectHistory(index)
+                grid.autoFocusEnabled = true
+                grid.focusPosition(index)
+                return
+            }
+        }
         if (deleteMode) {
             if (!pendingDeletes.add(key)) return
             onDelete(key) { success ->
@@ -608,9 +650,29 @@ class HomeView(
     private fun focusFirstHistory() {
         if (history.isEmpty()) return
         grid.autoFocusEnabled = true
+        val target = if (isCoverFlow) selectedHistoryIndex.coerceIn(history.indices) else 0
         if (themeBinding != null) {
-            grid.post { if (isAttachedToWindow) focusHistoryTile(0, attempt = 0) }
-        } else focusHistoryTile(0, attempt = 0)
+            grid.post { if (isAttachedToWindow) focusHistoryTile(target, attempt = 0) }
+        } else focusHistoryTile(target, attempt = 0)
+    }
+
+    private fun coverFlowNeighbors(index: Int): List<PlayProgressEntity> =
+        listOf(index - 2, index - 1, index + 1, index + 2)
+            .mapNotNull { history.getOrNull(it) }
+
+    private fun selectHistory(index: Int) {
+        if (history.isEmpty()) return
+        val target = index.coerceIn(history.indices)
+        val entry = history[target]
+        val changed = selectedHistoryKey != entry.mediaId
+        selectedHistoryIndex = target
+        selectedHistoryKey = entry.mediaId
+        browse.index = target
+        browse.key = entry.mediaId
+        if (changed) {
+            hero.renderCoverFlow(entry, coverFlowNeighbors(target))
+            updateTheme()
+        }
     }
 
     /**
@@ -690,20 +752,27 @@ class HomeView(
             theme?.id == NativeThemeId.GALLERY && (browse.section == "collection" || history.isEmpty() && libraryItems.isNotEmpty()) ->
                 collectionHeader.restoreFocus(collectionFocus.key)
             history.isEmpty() -> focusEmpty()
+            isCoverFlow -> { grid.restoreFocus(selectedHistoryIndex); true }
             browse.section == "history" -> { grid.restoreFocus(browse.index); true }
             else -> hero.focusPlay()
         }
     }
 
-    override fun saveFocusIndex(): Int = if (browse.section == "recent") recent.currentPosition().also { recent.savePosition() }
-        else grid.currentPosition().also { grid.savePosition() }
+    override fun saveFocusIndex(): Int = when {
+        browse.section == "recent" -> recent.currentPosition().also { recent.savePosition() }
+        isCoverFlow -> selectedHistoryIndex.also { grid.savePosition() }
+        else -> grid.currentPosition().also { grid.savePosition() }
+    }
 
     override fun restoreFocus(index: Int) {
         when (browse.section) {
             "recent" -> recent.restoreFocus(index)
             "collection" -> collectionHeader.restoreFocus(collectionFocus.key)
-            "hero" -> hero.focusPlay()
-            else -> grid.restoreFocus(index)
+            "hero" -> if (isCoverFlow) grid.restoreFocus(selectedHistoryIndex) else hero.focusPlay()
+            else -> {
+                if (isCoverFlow) selectHistory(index)
+                grid.restoreFocus(index)
+            }
         }
     }
 
@@ -781,6 +850,10 @@ private class HeroView(
 
     var onFocusChanged: ((Boolean) -> Unit)? = null
     var onDownToHistory: (() -> Unit)? = null
+    private val artworkHandler = Handler(Looper.getMainLooper())
+    private var artworkGeneration = 0L
+    private var coverFlowArtworkUrl: String? = null
+    private var coverFlowPrefetchSignature: String? = null
 
     init {
         setBackgroundColor(ViewTheme.backdrop)
@@ -878,6 +951,19 @@ private class HeroView(
     }
 
     fun render(entry: PlayProgressEntity) {
+        artworkGeneration++
+        artworkHandler.removeCallbacksAndMessages(null)
+        coverFlowArtworkUrl = null
+        renderText(entry)
+        renderArtwork(entry)
+    }
+
+    fun renderCoverFlow(entry: PlayProgressEntity, neighbors: List<PlayProgressEntity>) {
+        renderText(entry)
+        renderCoverFlowArtwork(entry, neighbors)
+    }
+
+    private fun renderText(entry: PlayProgressEntity) {
         val item = entry.toMediaItem()
         tag.text = item.kind.label
         tag.background = roundedBackground(0x1AFFFFFF, context.vDp(4))
@@ -885,6 +971,7 @@ private class HeroView(
         meta.text = item.metaLine
         if (themePalette != null) meta.text = listOfNotNull(entry.year?.toString(),
             MediaKind.fromLabel(entry.kindName).label.takeIf { it.isNotBlank() },
+            entry.rating?.let { String.format("%.1f", it) },
             entry.durationMs.takeIf { it > 0 }?.let(::homePlaybackClock)).joinToString("  ")
         resumeTime.text = if (entry.durationMs > 0) context.getString(R.string.theme_known_duration,
             homePlaybackClock(entry.positionMs), homePlaybackClock(entry.durationMs)) else homePlaybackClock(entry.positionMs)
@@ -902,7 +989,67 @@ private class HeroView(
             entry.positionMs > 0 -> "继续观看"
             else -> "立即播放"
         }
+    }
 
+    private fun renderCoverFlowArtwork(entry: PlayProgressEntity, neighbors: List<PlayProgressEntity>) {
+        foregroundPoster.visibility = GONE
+        foregroundPoster.dispose()
+        prefetchCoverFlowArtwork(neighbors)
+
+        val url = entry.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: entry.posterUrl?.takeIf { it.isNotBlank() }
+        if (url.isNullOrBlank()) {
+            artworkGeneration++
+            artworkHandler.removeCallbacksAndMessages(null)
+            coverFlowArtworkUrl = null
+            image.dispose()
+            image.setImageDrawable(null)
+            return
+        }
+        if (url == coverFlowArtworkUrl && image.drawable != null) return
+
+        val generation = ++artworkGeneration
+        artworkHandler.removeCallbacksAndMessages(null)
+        val delayMs = if (image.drawable == null) 0L else COVER_FLOW_ARTWORK_DEBOUNCE_MS
+        artworkHandler.postDelayed({
+            if (generation != artworkGeneration || !image.isAttachedToWindow) return@postDelayed
+            image.load(url) {
+                size(COVER_FLOW_ARTWORK_WIDTH, COVER_FLOW_ARTWORK_HEIGHT)
+                precision(Precision.INEXACT)
+                scale(Scale.FILL)
+                crossfade(COVER_FLOW_ARTWORK_CROSSFADE_MS)
+                listener(
+                    onSuccess = { _, _ ->
+                        if (generation == artworkGeneration) coverFlowArtworkUrl = url
+                    },
+                    onError = { _, _ ->
+                        if (generation == artworkGeneration) coverFlowArtworkUrl = null
+                    },
+                )
+            }
+        }, delayMs)
+    }
+
+    private fun prefetchCoverFlowArtwork(neighbors: List<PlayProgressEntity>) {
+        val urls = neighbors.mapNotNull { neighbor ->
+            neighbor.backdropUrl?.takeIf { it.isNotBlank() }
+                ?: neighbor.posterUrl?.takeIf { it.isNotBlank() }
+        }.distinct()
+        val signature = urls.joinToString("|")
+        if (signature == coverFlowPrefetchSignature) return
+        coverFlowPrefetchSignature = signature
+        urls.forEach { url ->
+            val request = ImageRequest.Builder(context)
+                .data(url)
+                .size(COVER_FLOW_ARTWORK_WIDTH, COVER_FLOW_ARTWORK_HEIGHT)
+                .precision(Precision.INEXACT)
+                .scale(Scale.FILL)
+                .build()
+            context.imageLoader.enqueue(request)
+        }
+    }
+
+    private fun renderArtwork(entry: PlayProgressEntity) {
         val backdrop = entry.backdropUrl?.takeIf { it.isNotBlank() }
         val poster = entry.posterUrl?.takeIf { it.isNotBlank() }
         val localPoster = LocalImageStore.id(context, entry.posterRes)
@@ -940,6 +1087,16 @@ private class HeroView(
         }
     }
 
+    fun cancelArtwork() {
+        artworkGeneration++
+        artworkHandler.removeCallbacksAndMessages(null)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelArtwork()
+        super.onDetachedFromWindow()
+    }
+
     fun focusPlay(): Boolean = play.requestFocus()
 
     fun hideResumeExtras() {
@@ -964,6 +1121,13 @@ private class HeroView(
         applyThemeAction(detail, palette, false)
         setThemeGlyph(play, "play")
         setThemeGlyph(detail, "info")
+    }
+
+    private companion object {
+        const val COVER_FLOW_ARTWORK_WIDTH = 1600
+        const val COVER_FLOW_ARTWORK_HEIGHT = 900
+        const val COVER_FLOW_ARTWORK_DEBOUNCE_MS = 150L
+        const val COVER_FLOW_ARTWORK_CROSSFADE_MS = 220
     }
 
     private fun heroButton(label: String, primary: Boolean, onClick: () -> Unit): TextView =

@@ -164,6 +164,11 @@ class ProgressRepository(
         position: Long,
     ): Boolean = shouldPersist(lastSaveAt, lastSavedPosition, now, position)
 
+    /** 共存测试包演示历史：只在历史为空时写入，避免覆盖真实记录。 */
+    suspend fun seedDemoHistoryIfEmpty(entries: List<PlayProgressEntity>) = withContext(Dispatchers.IO) {
+        if (dao.countAll() == 0) entries.forEach { dao.upsert(it) }
+    }
+
     suspend fun delete(mediaId: String) = withContext(Dispatchers.IO) {
         dao.delete(mediaId)
     }
