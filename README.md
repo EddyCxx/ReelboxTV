@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="assets/logo-banner.jpg" alt="Reelbox" width="520">
+  <img src="assets/screenshots/logo-banner.jpg" alt="Reelbox" width="520">
   <h1>Reelbox</h1>
   <p>为电视而生：极简界面、丝滑焦点、一面壮观的 4K 海报墙。</p>
-  <p>作者：<a href="https://github.com/Eddyyyyyyyyyyyyyy">Eddy</a> · 平台：Android TV · 版本见 <a href="https://github.com/Eddyyyyyyyyyyyyyy/Reelbox/releases">Releases</a></p>
+  <p>作者：<a href="https://github.com/EddyCxx">Eddy</a> · 平台：Android TV · 版本见 <a href="https://github.com/EddyCxx/ReelboxTV/releases">Releases</a></p>
   <p><a href="#安装与开始使用">安装</a> · <a href="#构建">构建</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="SECURITY.md">安全说明</a> · <a href="LICENSE">许可证</a></p>
 </div>
 
@@ -72,7 +72,7 @@ Reelbox 用 Kotlin、Jetpack Compose 与原生 View 实现，不预装任何片�
 
 ## 安装与开始使用
 
-1. 在 [Releases](https://github.com/Eddyyyyyyyyyyyyyy/Reelbox/releases) 下载 APK，并核对随附的 SHA-256。
+1. 在 [Releases](https://github.com/EddyCxx/ReelboxTV/releases) 下载 APK，并核对随附的 SHA-256。
 2. 安装到电视或盒子：
    - `adb install -r Reelbox-<version>-vc<code>.apk`
    - 或用电视上的文件管理器打开 APK。

@@ -671,6 +671,20 @@ internal class PosterTileAdapter(
         card.setOnKeyListener { _, keyCode, event ->
             handleKey(holder, keyCode, event)
         }
+        card.isClickable = true
+        card.isLongClickable = true
+        card.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) getItem(pos)?.let(onClick)
+        }
+        card.setOnLongClickListener {
+            val pos = holder.bindingAdapterPosition
+            val tile = if (pos != RecyclerView.NO_POSITION) getItem(pos) else null
+            if (tile != null && onLongClick != null) {
+                onLongClick.invoke(tile)
+                true
+            } else false
+        }
         card.setOnFocusChangeListener { _, hasFocus ->
             card.setFocused(hasFocus)
             if (hasFocus) {

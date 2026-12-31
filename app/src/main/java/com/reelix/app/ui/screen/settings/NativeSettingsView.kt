@@ -660,6 +660,31 @@ class NativeSettingsView(
             NativeSettingsSection.ABOUT -> {
                 info("version") { context.getString(R.string.settings_app_version) + "  " + state.version }
                 info("package") { context.getString(R.string.settings_app_name) + "  " + context.getString(R.string.app_name) }
+                row("check-update", R.string.settings_check_update, { status("update") }, {
+                    if (!BuildConfig.PUBLIC_BUILD) {
+                        context.getString(R.string.settings_check_update_personal)
+                    } else {
+                        results["update"] ?: context.getString(R.string.settings_check_update_idle)
+                    }
+                }) {
+                    if (!BuildConfig.PUBLIC_BUILD) {
+                        results["update"] = context.getString(R.string.settings_check_update_personal)
+                        refreshBindings()
+                        return@row
+                    }
+                    results["update"] = context.getString(R.string.settings_check_update_checking)
+                    runTask("update") {
+                        val release = com.reelix.app.data.update.AppUpdateChecker.fetchLatestRelease().getOrElse { e ->
+                            return@runTask context.getString(R.string.settings_check_update_failed, e.message?.take(60).orEmpty())
+                        }
+                        if (com.reelix.app.data.update.AppUpdateChecker.isNewerVersion(BuildConfig.VERSION_NAME, release.tagName)) {
+                            post { showUpdateDialog(release) }
+                            context.getString(R.string.settings_check_update_found, release.tagName)
+                        } else {
+                            context.getString(R.string.settings_check_update_latest)
+                        }
+                    }
+                }
                 val crashStore = com.reelix.app.data.log.CrashLogStore.forContext(context)
                 row("crash-logs", R.string.settings_crash_logs, {
                     context.getString(R.string.settings_crash_logs_count, crashStore.listEntries().size)
@@ -1734,12 +1759,13 @@ class NativeSettingsView(
     }
 
     private fun appearancePage() {
-        choice("layout-theme", R.string.theme_layout_title, listOf("ORIGINAL", "GALLERY", "SIDEBAR", "TOPBAR"),
+        choice("layout-theme", R.string.theme_layout_title, listOf("ORIGINAL", "GALLERY", "SIDEBAR", "TOPBAR", "COVERFLOW"),
             { state.settings.appearance.layoutTheme }, { name ->
                 context.getString(when (name) {
                     "GALLERY" -> R.string.theme_layout_gallery
                     "SIDEBAR" -> R.string.theme_layout_sidebar
                     "TOPBAR" -> R.string.theme_layout_topbar
+                    "COVERFLOW" -> R.string.theme_layout_coverflow
                     else -> R.string.theme_layout_original
                 })
             }) { name -> actions.onUpdate { it.copy(appearance = it.appearance.copy(layoutTheme = name)) } }
@@ -2037,6 +2063,70 @@ class NativeSettingsView(
             topMargin = context.vDp(16)
         })
         showModal(modal, "phone") { hint.requestFocus() }
+    }
+
+    private fun showUpdateDialog(release: com.reelix.app.data.update.AppReleaseInfo) {
+        val (modal, content) = settingsDialog(
+            context,
+            context.getString(R.string.update_dialog_title, release.tagName),
+        )
+        val notesView = context.textView(
+            release.notes.ifBlank { release.title },
+            13f,
+            ViewTheme.textSecondary,
+        )
+        val notesScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            isFocusable = true
+            addView(notesView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        content.addView(notesScroll, LayoutParams(LayoutParams.MATCH_PARENT, context.vDp(220)).apply {
+            topMargin = context.vDp(10)
+            bottomMargin = context.vDp(12)
+        })
+        val statusText = context.textView("", 12f, ViewTheme.accent).apply {
+            visibility = GONE
+        }
+        content.addView(statusText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.vDp(10)
+        })
+        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        content.addView(buttons, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        var downloading = false
+        val nowBtn = dialogActionButton(buttons, R.string.update_dialog_now) {
+            if (downloading) return@dialogActionButton
+            if (!com.reelix.app.data.update.AppUpdateInstaller.canInstallPackages(context)) {
+                statusText.visibility = VISIBLE
+                statusText.text = context.getString(R.string.update_install_permission_hint)
+                com.reelix.app.data.update.AppUpdateInstaller.openInstallPermissionSettings(context)
+                return@dialogActionButton
+            }
+            downloading = true
+            statusText.visibility = VISIBLE
+            statusText.text = context.getString(R.string.update_downloading, 0)
+            scope.launch {
+                val res = com.reelix.app.data.update.AppUpdateInstaller.downloadApk(context, release) { pct ->
+                    post { statusText.text = context.getString(R.string.update_downloading, pct) }
+                }
+                downloading = false
+                res.onSuccess { file ->
+                    com.reelix.app.data.update.AppUpdateInstaller.launchInstaller(context, file)
+                        .onFailure { err ->
+                            statusText.text = context.getString(
+                                R.string.settings_check_update_failed,
+                                err.message?.take(60).orEmpty(),
+                            )
+                        }
+                }.onFailure { err ->
+                    statusText.text = context.getString(
+                        R.string.settings_check_update_failed,
+                        err.message?.take(60).orEmpty(),
+                    )
+                }
+            }
+        }
+        dialogActionButton(buttons, R.string.update_dialog_later) { modal.dismiss() }
+        showModal(modal, "update") { nowBtn.requestFocus() }
     }
 
     private fun showCrashLogsDialog(crashStore: com.reelix.app.data.log.CrashLogStore) {

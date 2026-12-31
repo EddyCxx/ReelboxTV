@@ -4,5 +4,6 @@
     <string name="theme_layout_gallery">沉浸画廊</string>
     <string name="theme_layout_sidebar">侧栏影院</string>
     <string name="theme_layout_topbar">顶栏简约</string>
-    <string name="theme_layout_help">返回浏览页后应用新的首页、详情和导航布局；播放、片库规则、观看记录及设置共用，不改变账号与资源。</string>
+    <string name="theme_layout_coverflow">立体海报</string>
+    <string name="theme_layout_help">返回浏览页后应用新的布局；「立体海报」只改变首页，详情、在线、片库和搜索保持默认。播放、片库规则、观看记录及设置共用，不改变账号与资源。</string>
 </resources>

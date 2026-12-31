@@ -11,7 +11,10 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.leanback.widget.OnChildViewHolderSelectedListener
 import androidx.leanback.widget.ViewHolderTask
 import com.reelix.app.player.episodeKey
-import com.reelix.app.player.episodePosition
+import com.reelix.app.player.episodeSlotKey
+import com.reelix.app.player.resolveEpisodePositionByTarget
+import com.reelix.app.player.resolvePreservedEpisodePosition
+import com.reelix.app.player.sameEpisodeSlotStructure
 import com.reelix.app.data.model.Episode
 import com.reelix.app.ui.theme.layout.EpisodeRailPresentation
 import com.reelix.app.ui.theme.layout.NativeThemePalette
@@ -58,6 +61,7 @@ class EpisodeRowView(
     private var currentProgress: Float = 0f
     private var selectPosition: Int = 0
     private var focusGeneration = 0
+    private var pendingFocusRunnable: Runnable? = null
     private var presentation: EpisodeRailPresentation? = null
     private var armedKey: String? = null
     fun selectedKey(): String? = signature.getOrNull(selectPosition)?.let(::episodeKey)
@@ -134,7 +138,7 @@ class EpisodeRowView(
         }
         grid.addOnChildViewHolderSelectedListener(object : OnChildViewHolderSelectedListener() {
             override fun onChildViewHolderSelected(parent: RecyclerView, child: RecyclerView.ViewHolder?, position: Int, subposition: Int) {
-                if (position in signature.indices && child?.itemView?.hasFocus() == true) {
+                if (position in signature.indices && (child?.itemView?.hasFocus() == true || grid.hasFocus())) {
                     this@EpisodeRowView.selectPosition = position
                     onSelected(signature[position])
                 }
@@ -152,49 +156,80 @@ class EpisodeRowView(
         if (signature == episodes &&
             this.currentIndex == currentIndex &&
             this.currentProgress == progress
-        ) {
+        ) return
+        val sameStructure = sameEpisodeSlotStructure(signature, episodes)
+        if (sameStructure) {
+            signature = episodes
+            this.currentIndex = currentIndex
+            this.currentProgress = progress
+            adapter.submit(episodes, currentIndex, progress)
             return
         }
-        val previousKey = selectedKey()
+        val previousIndex = this.selectPosition
+        val previousEpisode = signature.getOrNull(previousIndex)
         val wasFocused = grid.hasFocus()
         signature = episodes
         this.currentIndex = currentIndex
         this.currentProgress = progress
-        this.selectPosition = episodePosition(episodes, previousKey, selectPosition)
-        val target = this.selectPosition
+        val target = resolvePreservedEpisodePosition(
+            episodes = episodes,
+            previousEpisode = previousEpisode,
+            previousIndex = previousIndex,
+            wasFocused = wasFocused,
+            fallbackIndex = selectPosition,
+        )
+        this.selectPosition = target
         adapter.submit(episodes, currentIndex, progress)
         this.selectPosition = target
         grid.setSelectedPosition(target)
         if (wasFocused) focusRow()
     }
 
+    fun cancelPendingFocus() {
+        focusGeneration++
+        pendingFocusRunnable?.let(grid::removeCallbacks)
+        pendingFocusRunnable = null
+    }
+
     fun focusRow(): Boolean {
         if (signature.isEmpty()) return false
         val target = selectPosition
-        val generation = ++focusGeneration
+        cancelPendingFocus()
+        val generation = focusGeneration
         fun focusWhenReady(attempt: Int) {
             if (generation != focusGeneration || !isAttachedToWindow || !hasWindowFocus()) return
             requestRectangleOnScreen(android.graphics.Rect(0, 0, width, height), true)
             grid.setSelectedPosition(target, object : ViewHolderTask {
                 override fun run(holder: RecyclerView.ViewHolder) {
-                    if (generation == focusGeneration && isAttachedToWindow && hasWindowFocus()) holder.itemView.requestFocus()
+                    if (generation == focusGeneration && isAttachedToWindow && hasWindowFocus()) {
+                        holder.itemView.requestFocus()
+                    }
                 }
             })
             val holder = grid.findViewHolderForAdapterPosition(target)
             if (holder != null) {
                 holder.itemView.requestFocus()
+                pendingFocusRunnable = null
                 return
             }
-            if (attempt > 0) grid.postOnAnimation { focusWhenReady(attempt - 1) }
+            if (attempt > 0) {
+                val next = Runnable { focusWhenReady(attempt - 1) }
+                pendingFocusRunnable = next
+                grid.postOnAnimation(next)
+            } else {
+                pendingFocusRunnable = null
+            }
         }
-        grid.post { focusWhenReady(4) }
+        val initial = Runnable { focusWhenReady(4) }
+        pendingFocusRunnable = initial
+        grid.post(initial)
         return true
     }
 
     fun selectKey(key: String) {
         val position = signature.indexOfFirst { episodeKey(it) == key }
         if (position < 0) return
-        focusGeneration++
+        cancelPendingFocus()
         selectPosition = position
         grid.setSelectedPosition(position)
     }
@@ -209,10 +244,12 @@ class EpisodeRowView(
      * 详情页从播放器返回时选集行可能还没布局、窗口也还没拿到焦点，
      * 一次 requestFocus 很容易落空，调用方需要靠返回值决定是否重试。
      */
-    fun focusKey(key: String): Boolean {
-        val position = signature.indexOfFirst { episodeKey(it) == key }
+    fun focusKey(key: String): Boolean = focusTarget(key, null, null)
+
+    fun focusTarget(key: String?, slotKey: String?, episodeIndex: Int?): Boolean {
+        val position = resolveEpisodePositionByTarget(signature, key, slotKey, episodeIndex)
         if (position < 0) return false
-        focusGeneration++
+        cancelPendingFocus()
         selectPosition = position
         grid.setSelectedPosition(position)
         if (!isAttachedToWindow || !hasWindowFocus()) return false
@@ -228,7 +265,7 @@ class EpisodeRowView(
     }
 
     override fun onDetachedFromWindow() {
-        focusGeneration++
+        cancelPendingFocus()
         clearLongPress()
         super.onDetachedFromWindow()
     }
@@ -262,12 +299,25 @@ class EpisodeRowView(
             val old = items
             val oldIndex = currentIndex
             val oldProgress = currentProgress
+            val slotMerge = sameEpisodeSlotStructure(old, list)
             val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
                 override fun getOldListSize() = old.size
                 override fun getNewListSize() = list.size
-                override fun areItemsTheSame(a: Int, b: Int) = episodeKey(old[a]) == episodeKey(list[b])
-                override fun areContentsTheSame(a: Int, b: Int) = old[a] == list[b] &&
-                    (old[a].index == oldIndex) == (list[b].index == index) && oldProgress == progress
+                override fun areItemsTheSame(a: Int, b: Int) =
+                    episodeKey(old[a]) == episodeKey(list[b]) ||
+                        (slotMerge && episodeSlotKey(old[a]) == episodeSlotKey(list[b]))
+                override fun areContentsTheSame(a: Int, b: Int): Boolean {
+                    val sameEpisode = old[a] == list[b] ||
+                        (slotMerge && old[a].copy(playId = list[b].playId) == list[b])
+                    return sameEpisode &&
+                        (old[a].index == oldIndex) == (list[b].index == index) &&
+                        (old[a].index != oldIndex || oldProgress == progress)
+                }
+                override fun getChangePayload(a: Int, b: Int): Any? {
+                    val sameEpisode = old[a] == list[b] ||
+                        (slotMerge && old[a].copy(playId = list[b].playId) == list[b])
+                    return if (sameEpisode) PAYLOAD_PROGRESS else null
+                }
             })
             items = list
             currentIndex = index
@@ -311,6 +361,19 @@ class EpisodeRowView(
             return holder
         }
 
+        override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it === PAYLOAD_PROGRESS }) {
+                val episode = items[position]
+                val isCurrent = currentIndex != null && episode.index == currentIndex
+                holder.card.bind(
+                    episode = episode,
+                    progress = if (isCurrent) currentProgress else 0f,
+                )
+                return
+            }
+            onBindViewHolder(holder, position)
+        }
+
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val episode = items[position]
             val isCurrent = currentIndex != null && episode.index == currentIndex
@@ -325,3 +388,4 @@ class EpisodeRowView(
 }
 
 private const val LONG_PRESS_MS = 550L
+private val PAYLOAD_PROGRESS = Any()

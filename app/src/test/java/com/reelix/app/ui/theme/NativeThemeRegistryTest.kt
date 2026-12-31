@@ -13,10 +13,10 @@ class NativeThemeRegistryTest {
         assertNull(NativeThemeRegistry.create("ORIGINAL"))
         assertNull(NativeThemeRegistry.create("broken"))
     }
-    @Test fun `三套原生布局拥有不同注册身份`() {
-        val themes = listOf("GALLERY", "SIDEBAR", "TOPBAR").map { requireNotNull(NativeThemeRegistry.create(it)) }
-        assertEquals(setOf(NativeThemeId.GALLERY, NativeThemeId.SIDEBAR, NativeThemeId.TOPBAR), themes.map { it.id }.toSet())
-        assertEquals(3, themes.map { it.javaClass.name }.toSet().size)
+    @Test fun `原生布局拥有不同注册身份`() {
+        val themes = listOf("GALLERY", "SIDEBAR", "TOPBAR", "COVERFLOW").map { requireNotNull(NativeThemeRegistry.create(it)) }
+        assertEquals(setOf(NativeThemeId.GALLERY, NativeThemeId.SIDEBAR, NativeThemeId.TOPBAR, NativeThemeId.COVERFLOW), themes.map { it.id }.toSet())
+        assertEquals(4, themes.map { it.javaClass.name }.toSet().size)
     }
     @Test fun `只切换布局不改变海报尺寸和导航配置`() {
         val original = AppearancePreferences(order = listOf("SEARCH", "HOME", "ONLINE", "LIBRARY"),

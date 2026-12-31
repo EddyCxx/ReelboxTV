@@ -142,7 +142,10 @@ class SettingsRepository(context: Context) {
             hidden = prefs.getString("navigation_hidden", "")?.split(',')?.toSet().orEmpty(),
             posterColumns = prefs.getInt("poster_columns", 6),
             // 旧版本存过 INFUSE/NETFLIX/APPLE_TV，读取时迁移到新 id。
-            layoutTheme = normalizedLayoutTheme(prefs.getString("layout_theme", "ORIGINAL") ?: "ORIGINAL"),
+            layoutTheme = normalizedLayoutTheme(
+                prefs.getString("layout_theme", if (BuildConfig.COEXIST_TEST) "COVERFLOW" else "ORIGINAL")
+                    ?: if (BuildConfig.COEXIST_TEST) "COVERFLOW" else "ORIGINAL"
+            ),
         ).normalized(),
         alistUrl = prefs.getString(KEY_ALIST_URL, DEFAULT_ALIST_URL) ?: DEFAULT_ALIST_URL,
         alistUser = prefs.getString(KEY_ALIST_USER, DEFAULT_ALIST_USER) ?: DEFAULT_ALIST_USER,

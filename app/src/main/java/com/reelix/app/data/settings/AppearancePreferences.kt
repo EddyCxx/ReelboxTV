@@ -27,7 +27,7 @@ data class AppearancePreferences(
     companion object {
         val DEFAULT_ORDER = listOf("HOME", "ONLINE", "LIBRARY", "SEARCH")
         val HIDEABLE = setOf("ONLINE", "LIBRARY")
-        val LAYOUT_THEMES = setOf("ORIGINAL", "GALLERY", "SIDEBAR", "TOPBAR")
+        val LAYOUT_THEMES = setOf("ORIGINAL", "GALLERY", "SIDEBAR", "TOPBAR", "COVERFLOW")
     }
 }
 

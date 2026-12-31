@@ -7,7 +7,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-enum class NativeThemeId { ORIGINAL, GALLERY, SIDEBAR, TOPBAR }
+enum class NativeThemeId { ORIGINAL, GALLERY, SIDEBAR, TOPBAR, COVERFLOW }
 
 data class PlayButtonStyle(
     val normalFill: Int = 0xFFFFFFFF.toInt(),

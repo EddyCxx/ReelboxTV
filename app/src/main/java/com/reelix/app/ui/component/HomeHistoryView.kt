@@ -2,6 +2,7 @@ package com.reelix.app.ui.component
 
 import android.content.Context
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -11,6 +12,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.reelix.app.data.settings.restoredPosterPosition
 import com.reelix.app.ui.theme.layout.HistoryArrangement
 import com.reelix.app.ui.theme.layout.HistoryPresentation
+import kotlin.math.abs
 
 internal class HomeHistoryView(
     context: Context,
@@ -65,6 +67,9 @@ internal class HomeHistoryView(
             if (!value) vertical.clearFocus()
         }
     private var submission = 0L
+    private var coverFlowEnabled = false
+    private var coverFlowSelectedIndex = 0
+    private var coverFlowTouchScrolling = false
     private var palette: com.reelix.app.ui.theme.layout.NativeThemePalette? = null
     private val click = onClick
     private val longClick = onLongClick
@@ -106,17 +111,53 @@ internal class HomeHistoryView(
                     memory.index = position
                     memory.key = tiles.getOrNull(position)?.key
                     memory.entered = true
+                    coverFlowSelectedIndex = position
                     onFocusedIndexChange(position)
+                    if (coverFlowEnabled) rail.post { applyCoverFlowTransforms() }
                 }, cellWidth = { cardWidth }, imageHeight = { imageHeight })
             horizontalAdapter = adapter
             adapter.palette = palette
             rail.adapter = adapter
+            rail.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    if (!coverFlowEnabled) return
+                    applyCoverFlowTransforms()
+                    if (coverFlowTouchScrolling) notifyCoverFlowTouchSelection()
+                }
+            })
+            rail.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (coverFlowEnabled) rail.post { applyCoverFlowTransforms() }
+            }
+            rail.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> coverFlowTouchScrolling = true
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        rail.postDelayed({ coverFlowTouchScrolling = false }, 280L)
+                    }
+                }
+                false
+            }
             rail.setOnKeyInterceptListener { event ->
                 if (event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
                     if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                         if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) exitRail() else onExitDown?.invoke()
                     }
                     true
+                } else if (coverFlowEnabled &&
+                    (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                ) {
+                    val pos = rail.focusedChild?.let { rail.getChildAdapterPosition(it) }
+                        ?.takeIf { it != RecyclerView.NO_POSITION }
+                        ?: coverFlowSelectedIndex
+                    val atLeftEdge = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && pos <= 0
+                    val atRightEdge = event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
+                        (tiles.isEmpty() || pos >= tiles.lastIndex)
+                    if (atLeftEdge || atRightEdge) {
+                        true
+                    } else {
+                        if (event.action == KeyEvent.ACTION_DOWN) { focusTicket++; waitingFocus = false }
+                        false
+                    }
                 } else {
                     if (event.action == KeyEvent.ACTION_DOWN) { focusTicket++; waitingFocus = false }
                     false
@@ -150,9 +191,13 @@ internal class HomeHistoryView(
             horizontal?.setRowHeight(cellHeight)
             horizontal?.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, cellHeight)
             if (style != null) {
-                horizontal?.setPadding(0, 0, 0, 0)
-                horizontal?.clipChildren = true
-                horizontal?.clipToPadding = true
+                if (coverFlowEnabled) {
+                    applyCoverFlowRailGeometry()
+                } else {
+                    horizontal?.setPadding(0, 0, 0, 0)
+                    horizontal?.clipChildren = true
+                    horizontal?.clipToPadding = true
+                }
             }
             horizontal?.setHorizontalSpacing(style?.cellGapPx ?: context.vDp(next.gapDp))
             horizontalAdapter?.notifyDataSetChanged()
@@ -175,8 +220,10 @@ internal class HomeHistoryView(
             if (request != submission) return@submitList
             if (shown.isNotEmpty()) {
                 val target = restoredPosterPosition(shown.map { it.key }, memory.key, memory.index)
+                coverFlowSelectedIndex = target
                 horizontal?.setSelectedPosition(target)
                 if (waitingFocus) focusPosition(target)
+                if (coverFlowEnabled) horizontal?.post { applyCoverFlowTransforms() }
             }
             onCommitted()
         }
@@ -205,6 +252,7 @@ internal class HomeHistoryView(
         val rail = horizontal?.takeIf { it.visibility == VISIBLE } ?: run { vertical.focusPosition(index); return }
         if (tiles.isEmpty()) { waitingFocus = true; memory.index = index; return }
         waitingFocus = true
+        coverFlowSelectedIndex = index.coerceIn(tiles.indices)
         val ticket = ++focusTicket
         val target = index.coerceIn(tiles.indices)
         val key = tiles[target].key
@@ -216,6 +264,103 @@ internal class HomeHistoryView(
                 }
             }
         })
+    }
+
+    fun setCoverFlowEnabled(enabled: Boolean) {
+        if (coverFlowEnabled == enabled) {
+            if (enabled) horizontal?.post { applyCoverFlowTransforms() }
+            return
+        }
+        coverFlowEnabled = enabled
+        val rail = horizontal ?: return
+        if (enabled) {
+            applyCoverFlowRailGeometry()
+            rail.post { applyCoverFlowTransforms() }
+        } else {
+            coverFlowTouchScrolling = false
+            rail.setPadding(context.vDp(2), context.vDp(2), context.vDp(2), context.vDp(2))
+            rail.clipChildren = true
+            rail.clipToPadding = true
+            resetCoverFlowTransforms()
+        }
+    }
+
+    private fun applyCoverFlowRailGeometry() {
+        val rail = horizontal ?: return
+        clipChildren = false
+        clipToPadding = false
+        rail.clipChildren = false
+        rail.clipToPadding = false
+        rail.setWindowAlignment(HorizontalGridView.WINDOW_ALIGN_NO_EDGE)
+        rail.setWindowAlignmentOffsetPercent(COVER_FLOW_ANCHOR_PERCENT.toFloat())
+        rail.setFocusScrollStrategy(HorizontalGridView.FOCUS_SCROLL_ITEM)
+        val railWidth = rail.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val anchor = railWidth * COVER_FLOW_ANCHOR_PERCENT / 100
+        val leftPadding = (anchor - cardWidth / 2).coerceAtLeast(0)
+        val rightPadding = (railWidth - anchor - cardWidth / 2).coerceAtLeast(0)
+        rail.setPadding(leftPadding, 0, rightPadding, 0)
+    }
+
+    private fun applyCoverFlowTransforms() {
+        val rail = horizontal ?: return
+        if (!coverFlowEnabled || rail.width <= 0) return
+        if (rail.paddingLeft == 0 && tiles.size > 1) applyCoverFlowRailGeometry()
+        val anchorX = rail.width * COVER_FLOW_ANCHOR_PERCENT / 100f
+        val density = resources.displayMetrics.density
+        for (i in 0 until rail.childCount) {
+            val child = rail.getChildAt(i)
+            val centerX = child.left + child.width / 2f
+            val distance = if (child.width > 0) (centerX - anchorX) / child.width else 0f
+            val absDistance = abs(distance).coerceAtMost(3f)
+            child.pivotX = child.width / 2f
+            child.pivotY = child.height / 2f
+            child.cameraDistance = 9000f * density
+            child.rotationY = (-distance * 38f).coerceIn(-55f, 55f)
+            val scale = 1.08f - minOf(0.34f, absDistance * 0.15f)
+            child.scaleX = scale
+            child.scaleY = scale
+            child.alpha = 1f - minOf(0.55f, absDistance * 0.27f)
+            child.translationY = absDistance * 10f * density
+            child.translationZ = (30f - absDistance * 10f).coerceAtLeast(0f) * density
+        }
+    }
+
+    private fun resetCoverFlowTransforms() {
+        val rail = horizontal ?: return
+        for (i in 0 until rail.childCount) {
+            val child = rail.getChildAt(i)
+            child.rotationY = 0f
+            child.scaleX = 1f
+            child.scaleY = 1f
+            child.alpha = 1f
+            child.translationY = 0f
+            child.translationZ = 0f
+        }
+    }
+
+    private fun notifyCoverFlowTouchSelection() {
+        val rail = horizontal ?: return
+        if (rail.width <= 0 || rail.childCount == 0 || tiles.isEmpty()) return
+        val anchorX = rail.width * COVER_FLOW_ANCHOR_PERCENT / 100f
+        var bestPosition = RecyclerView.NO_POSITION
+        var bestDistance = Float.MAX_VALUE
+        for (i in 0 until rail.childCount) {
+            val child = rail.getChildAt(i)
+            val position = rail.getChildAdapterPosition(child)
+            if (position == RecyclerView.NO_POSITION) continue
+            val distance = abs(child.left + child.width / 2f - anchorX)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestPosition = position
+            }
+        }
+        if (bestPosition != RecyclerView.NO_POSITION && bestPosition != coverFlowSelectedIndex) {
+            coverFlowSelectedIndex = bestPosition
+            memory.index = bestPosition
+            memory.key = tiles.getOrNull(bestPosition)?.key
+            memory.entered = true
+            onFocusedIndexChange(bestPosition)
+        }
     }
 
     private fun exitRail() {
@@ -244,5 +389,9 @@ internal class HomeHistoryView(
         savePosition()
         cancelFocusRequest()
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        const val COVER_FLOW_ANCHOR_PERCENT = 50
     }
 }

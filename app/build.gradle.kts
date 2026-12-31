@@ -31,14 +31,15 @@ android {
         applicationId = "com.reelix.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 101
-        versionName = "0.3.77"
+        versionCode = 102
+        versionName = "0.3.78"
         if (coexistTest) {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
             resValue("string", "app_name", "Reelbox 测试")
         }
         buildConfigField("boolean", "PUBLIC_BUILD", publicBuild.toString())
+        buildConfigField("boolean", "COEXIST_TEST", coexistTest.toString())
         vectorDrawables { useSupportLibrary = true }
 
         // 只保留 ARM 架构。

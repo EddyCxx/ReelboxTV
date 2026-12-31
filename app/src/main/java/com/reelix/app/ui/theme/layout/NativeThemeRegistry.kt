@@ -10,12 +10,14 @@ import com.reelix.app.ui.component.vDp
 import com.reelix.app.ui.theme.topbar.TopBarThemeLayout
 import com.reelix.app.ui.theme.gallery.GalleryThemeLayout
 import com.reelix.app.ui.theme.sidebar.SidebarThemeLayout
+import com.reelix.app.ui.theme.coverflow.CoverFlowThemeLayout
 
 object NativeThemeRegistry {
     fun create(name: String): NativeThemeLayout? = when (name) {
         "GALLERY" -> GalleryThemeLayout()
         "SIDEBAR" -> SidebarThemeLayout()
         "TOPBAR" -> TopBarThemeLayout()
+        "COVERFLOW" -> CoverFlowThemeLayout()
         else -> null
     }
 }
