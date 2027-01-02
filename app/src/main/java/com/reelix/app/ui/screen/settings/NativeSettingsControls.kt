@@ -25,6 +25,28 @@ internal class NativeSettingRow(context: Context) : LinearLayout(context) {
     private val title = context.textView("", 15f, ViewTheme.textPrimary)
     private val subtitle = context.textView("", 12f, ViewTheme.textSecondary)
     private val value = context.textView("", 13f, ViewTheme.accent, Gravity.END or Gravity.CENTER_VERTICAL)
+    private val switchTrackBg = android.graphics.drawable.GradientDrawable().apply {
+        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+        cornerRadius = context.vDp(12).toFloat()
+    }
+    private val switchThumb = View(context).apply {
+        background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(0xFFFFFFFF.toInt())
+        }
+        isFocusable = false
+        isClickable = false
+    }
+    private val switchContainer = android.widget.FrameLayout(context).apply {
+        val pad = context.vDp(3)
+        val thumbSize = context.vDp(18)
+        background = switchTrackBg
+        setPadding(pad, pad, pad, pad)
+        addView(switchThumb, android.widget.FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.START or Gravity.CENTER_VERTICAL))
+        visibility = GONE
+        isFocusable = false
+        isClickable = false
+    }
     private val actions = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -50,6 +72,7 @@ internal class NativeSettingRow(context: Context) : LinearLayout(context) {
         }
         addView(words, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(value, LayoutParams(context.vDp(260), LayoutParams.WRAP_CONTENT).apply { leftMargin = context.vDp(12) })
+        addView(switchContainer, LayoutParams(context.vDp(44), context.vDp(24)).apply { leftMargin = context.vDp(12) })
         addView(actions, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             leftMargin = context.vDp(10)
         })
@@ -67,9 +90,23 @@ internal class NativeSettingRow(context: Context) : LinearLayout(context) {
         title.text = label
         value.text = state
         value.visibility = if (state.isBlank()) GONE else VISIBLE
+        switchContainer.visibility = GONE
         subtitle.text = help
         subtitle.visibility = if (help.isBlank()) GONE else VISIBLE
         contentDescription = listOf(label, state, help).filter { it.isNotBlank() }.joinToString("，")
+    }
+    fun bindToggle(label: String, checked: Boolean, help: String = "") {
+        title.text = label
+        value.visibility = GONE
+        switchContainer.visibility = VISIBLE
+        switchTrackBg.setColor(if (checked) 0xFF3B82F6.toInt() else 0xFF475569.toInt())
+        val lp = switchThumb.layoutParams as android.widget.FrameLayout.LayoutParams
+        lp.gravity = (if (checked) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+        switchThumb.layoutParams = lp
+        subtitle.text = help
+        subtitle.visibility = if (help.isBlank()) GONE else VISIBLE
+        val stateText = if (checked) "开启" else "关闭"
+        contentDescription = listOf(label, stateText, help).filter { it.isNotBlank() }.joinToString("，")
     }
     fun style(focused: Boolean) {
         background = roundedBackground(
@@ -138,7 +175,7 @@ internal class NativeSettingsEditor(context: Context, private val finish: () -> 
     var imeBackGuard: (() -> Boolean)? = null
     /** BACK after the keyboard is closed must cancel, never commit. */
     var onBack: (() -> Unit)? = null
-    private var imeHiddenByBackAt = 0L
+    private var handledBackDown = false
     init {
         id = View.generateViewId()
         setTextColor(ViewTheme.textPrimary)
@@ -154,14 +191,14 @@ internal class NativeSettingsEditor(context: Context, private val finish: () -> 
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                val now = SystemClock.uptimeMillis()
-                if (now - imeHiddenByBackAt <= 900L) {
-                    imeHiddenByBackAt = 0L
-                    requestBackExit()
-                } else {
-                    imeHiddenByBackAt = now
+                handledBackDown = true
+                if (isImeVisible()) {
                     hideKeyboard()
+                } else {
+                    requestBackExit()
                 }
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                handledBackDown = false
             }
             return true
         }
@@ -170,7 +207,9 @@ internal class NativeSettingsEditor(context: Context, private val finish: () -> 
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            if (event.repeatCount == 0) requestBackExit()
+            if (event.repeatCount == 0 && !handledBackDown) {
+                if (isImeVisible()) hideKeyboard() else requestBackExit()
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)

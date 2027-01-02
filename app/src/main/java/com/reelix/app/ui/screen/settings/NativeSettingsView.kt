@@ -114,6 +114,9 @@ class NativeSettingsView(
     private var cacheBytes = 0L
     private var cacheLoaded = false
     private var dialog: Dialog? = null
+    private var sourceDialog: Dialog? = null
+    private var sourceDialogRefresh: (() -> Unit)? = null
+    private val librarySourceRows = mutableMapOf<String, NativeSettingRow>()
     private var focusEpoch = 0L
     private var pendingFocus: Runnable? = null
     private var backKey: Int? = null
@@ -193,6 +196,11 @@ class NativeSettingsView(
         }
         this.snapshot = snapshot
         this.actions = actions
+        if (sourceDialog?.isShowing == true) {
+            refreshLibrarySourceRowLabels(snapshot)
+            sourceDialogRefresh?.invoke()
+            return
+        }
         listOf(NativeSettingsSection.LIBRARY, NativeSettingsSection.ONLINE, NativeSettingsSection.ARTWORK)
             .forEach { session.draft(it).sync(savedValues(it)) }
         val nextTopology = when (session.section) {
@@ -412,8 +420,16 @@ class NativeSettingsView(
 
     private fun toggle(key: String, label: Int, checked: () -> Boolean,
         help: Int? = null, update: (SettingsRepository.AppSettings) -> SettingsRepository.AppSettings) {
-        row(key, label, { context.getString(if (checked()) R.string.settings_native_on else R.string.settings_native_off) },
-            { help?.let(context::getString).orEmpty() }) { actions.onUpdate(update) }
+        val text = context.getString(label)
+        val r = control(key, text) { actions.onUpdate(update) }
+        val sync: () -> Unit = {
+            r.bindToggle(text, checked(), help?.let(context::getString).orEmpty())
+        }
+        sync()
+        bindings[key] = sync
+        page.addView(r, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.vDp(8)
+        })
     }
 
     private fun <Value> choice(key: String, label: Int, options: List<Value>, selected: () -> Value,
@@ -842,27 +858,104 @@ class NativeSettingsView(
     }
 
     private fun libraryPage() {
-        // Only the selected source panel is rendered, so three sources don't triple the page height.
-        page.addView(context.textView(context.getString(R.string.settings_library_connection),
-            14f, ViewTheme.textSecondary),
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.vDp(12); bottomMargin = context.vDp(8)
+        val activeSource = session.selectedLibrarySource
+        if (activeSource == null) {
+            page.addView(context.textView("片库基础设置", 13f, ViewTheme.textTertiary).apply {
+                isFocusable = false
+                isClickable = false
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.vDp(4); bottomMargin = context.vDp(6)
             })
-        segmentedRow("library-tab",
-            listOf("alist", "webdav", "emby", "smb"),
-            { session.librarySourceTab },
-            { key -> context.getString(when (key) {
-                "webdav" -> R.string.settings_library_webdav
-                "emby" -> R.string.settings_library_emby
-                "smb" -> R.string.settings_library_smb
-                else -> R.string.settings_library_alist
-            }) }) { key ->
-            if (session.librarySourceTab != key) {
-                session.librarySourceTab = key
-                snapshot?.let { render(it, actions) }
+            toggle(
+                key = "library-auto-refresh",
+                label = R.string.settings_library_auto_refresh,
+                checked = { state.settings.libraryAutoRefresh },
+            ) { it.copy(libraryAutoRefresh = !it.libraryAutoRefresh) }
+            val pan115Store = com.reelix.app.data.pan115.Pan115CredentialStore.create(context)
+            data class SourceRow(val key: String, val title: String, val status: String, val subtitle: String)
+            val groups = listOf(
+                "媒体服务器" to listOf(
+                    SourceRow("emby", context.getString(R.string.settings_library_emby),
+                        if (state.settings.embyEnabled) "已启用 ›" else "未启用 ›",
+                        state.settings.embyUrl.ifBlank { "未配置" }),
+                ),
+                "文件存储与协议" to listOf(
+                    SourceRow("alist", "AList / OpenList",
+                        if (state.settings.alistEnabled) "已启用 ›" else "未启用 ›",
+                        state.settings.alistUrl.ifBlank { "未配置" }),
+                    SourceRow("webdav", context.getString(R.string.settings_library_webdav),
+                        if (state.settings.webdavEnabled) "已启用 ›" else "未启用 ›",
+                        state.settings.webdavUrl.ifBlank { "未配置" }),
+                    SourceRow("smb", "SMB 局域网共享",
+                        if (state.settings.smbEnabled) "已启用 ›" else "未启用 ›",
+                        listOf(state.settings.smbHost, state.settings.smbShare).filter { it.isNotBlank() }.joinToString("/").ifBlank { "未配置" }),
+                ),
+                "网盘直连" to listOf(
+                    SourceRow("pan115_web", "115 网页直连（测试）",
+                        if (state.settings.pan115WebEnabled) "已启用 ›" else "未启用 ›",
+                        when {
+                            !pan115Store.isLoggedIn() -> "未登录"
+                            pan115Store.loadRootName().isBlank() -> "已登录 · 未选目录"
+                            else -> "已登录 · 目录：${pan115Store.loadRootName()}"
+                        }),
+                    *com.reelix.app.data.cloudpan.CloudPanKeys.NEW_CLOUD_KEYS.map { key ->
+                        val cStore = com.reelix.app.data.cloudpan.CloudPanCredentialStore.create(context, key)
+                        val enabled = when (key) {
+                            com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB -> state.settings.quarkWebEnabled
+                            com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB -> state.settings.ucWebEnabled
+                            com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV -> state.settings.cloud189TvEnabled
+                            else -> false
+                        }
+                        SourceRow(key, com.reelix.app.data.cloudpan.CloudPanKeys.displayName(key),
+                            if (enabled) "已启用 ›" else "未启用 ›",
+                            when {
+                                !cStore.isLoggedIn() -> "未登录"
+                                cStore.loadRootName().isBlank() -> "已登录 · 未选目录"
+                                else -> "已登录 · 目录：${cStore.loadRootName()}"
+                            })
+                    }.toTypedArray(),
+                ),
+            )
+            librarySourceRows.clear()
+            groups.forEach { (groupTitle, items) ->
+                page.addView(context.textView(groupTitle, 13f, ViewTheme.textTertiary).apply {
+                    isFocusable = false
+                    isClickable = false
+                }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.vDp(14); bottomMargin = context.vDp(6)
+                })
+                items.forEach { item ->
+                    val key = "library-source-${item.key}"
+                    val row = control(key, item.title) {
+                        session.librarySourceTab = item.key
+                        session.inContent = true
+                        showLibrarySourceDialog(item.key)
+                    }
+                    row.bind(item.title, item.status, item.subtitle)
+                    librarySourceRows[item.key] = row
+                    page.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = context.vDp(8)
+                    })
+                }
             }
+            return
         }
-        when (session.librarySourceTab) {
+        val activeLabel = when (activeSource) {
+            "pan115_web" -> "115 网页直连（测试）"
+            com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB -> com.reelix.app.data.cloudpan.CloudPanKeys.displayName(com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB)
+            com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB -> com.reelix.app.data.cloudpan.CloudPanKeys.displayName(com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB)
+            com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV -> com.reelix.app.data.cloudpan.CloudPanKeys.displayName(com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV)
+            "webdav" -> context.getString(R.string.settings_library_webdav)
+            "emby" -> context.getString(R.string.settings_library_emby)
+            "smb" -> context.getString(R.string.settings_library_smb)
+            else -> context.getString(R.string.settings_library_alist)
+        }
+        page.addView(context.textView("$activeLabel  （按返回键回到列表）",
+            13f, ViewTheme.textTertiary),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.vDp(4); bottomMargin = context.vDp(10)
+            })
+        when (activeSource) {
             "webdav" -> {
                 toggle("webdav-enabled", R.string.settings_library_enabled, { state.settings.webdavEnabled }) {
                     it.copy(webdavEnabled = !it.webdavEnabled)
@@ -912,6 +1005,41 @@ class NativeSettingsView(
                     }
                 } else {
                     info("emby-off") { context.getString(R.string.settings_library_disabled_hint) }
+                }
+            }
+            "pan115_web" -> {
+                val store = com.reelix.app.data.pan115.Pan115CredentialStore.create(context)
+                info("pan115-risk") { com.reelix.app.data.pan115.Pan115ScanLimits.RISK_NOTICE }
+                toggle("pan115-enabled", R.string.settings_library_enabled, { state.settings.pan115WebEnabled }) {
+                    it.copy(pan115WebEnabled = !it.pan115WebEnabled)
+                }
+                if (state.settings.pan115WebEnabled) {
+                    val loggedIn = store.isLoggedIn()
+                    val rootName = store.loadRootName()
+                    row("pan115-qr", R.string.settings_pan_login_title,
+                        { if (loggedIn) "已登录" else "未登录" },
+                        { "使用 115 App 扫码登录（TV 端协议，独立加密存储）" }) {
+                        Pan115SettingsDialog.showQrLogin(context, scope) {
+                            snapshot?.let { render(it, actions) }
+                        }
+                    }
+                    if (loggedIn) {
+                        row("pan115-dir", R.string.settings_library_root,
+                            { rootName.ifBlank { "未选择（必选）" } },
+                            { "仅扫描选定的单个子目录（最多 3 层 / 30 目录，限速 1s/次）" }) {
+                            Pan115SettingsDialog.showDirectoryPicker(context, scope) { _, _ ->
+                                snapshot?.let { render(it, actions) }
+                            }
+                        }
+                        row("pan115-logout", R.string.settings_clear_cache,
+                            { "退出登录" },
+                            { "清空 115 加密凭证、选定目录与本地缓存" }) {
+                            store.clearAll()
+                            snapshot?.let { render(it, actions) }
+                        }
+                    }
+                } else {
+                    info("pan115-off") { context.getString(R.string.settings_library_disabled_hint) }
                 }
             }
             "smb" -> {
@@ -1260,34 +1388,36 @@ class NativeSettingsView(
         // ② Key 编辑
         content.addView(context.textView(context.getString(R.string.settings_native_api_key), 13f, ViewTheme.textSecondary),
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.vDp(12) })
-        val editor = NativeSettingsEditor(context) { }.apply {
+        var tmdbCommitted = false
+        var editor: NativeSettingsEditor? = null
+        fun saveTmdbAndDismiss() {
+            if (tmdbCommitted) return
+            tmdbCommitted = true
+            val key = editor?.text?.toString().orEmpty().trim()
+            val safeEnabled = enabled && TmdbKeyPolicy.canEnable(key, state.settings.tmdbVerifiedKey)
+            actions.onUpdate { it.copy(tmdbApiKey = key, tmdbEnabled = safeEnabled) }
+            TmdbClient.clearCache()
+            editor?.hideKeyboard()
+            modal.dismiss()
+        }
+        editor = NativeSettingsEditor(context) { saveTmdbAndDismiss() }.apply {
             setText(state.settings.tmdbApiKey)
             setSelection(text.length)
+            onBack = { saveTmdbAndDismiss() }
         }
         content.addView(editor, LayoutParams(LayoutParams.MATCH_PARENT, context.vDp(52)))
 
         // ③ 状态行：测试结果就地显示
-        val statusText = context.textView("", 13f, ViewTheme.textSecondary)
+        val statusText = context.textView("按键盘完成或返回键自动保存", 13f, ViewTheme.textSecondary)
         content.addView(statusText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.vDp(8)
         })
 
-        // ④ 按钮：完成 / 测试（横向平分，不会再被挤出屏幕）
+        // ④ 仅保留测试按钮，完成/返回自动保存
         val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         content.addView(buttons, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.vDp(14)
         })
-        dialogActionButton(buttons, R.string.settings_native_done) {
-            val key = editor.text.toString().trim()
-            if (enabled && !TmdbKeyPolicy.canEnable(key, state.settings.tmdbVerifiedKey)) {
-                statusText.text = context.getString(R.string.settings_tmdb_test_first)
-                return@dialogActionButton
-            }
-            actions.onUpdate { it.copy(tmdbApiKey = key, tmdbEnabled = enabled) }
-            TmdbClient.clearCache()
-            editor.hideKeyboard()
-            modal.dismiss()
-        }
         dialogActionButton(buttons, R.string.settings_channel_test) {
             val key = editor.text.toString().trim()
             if (key.isBlank()) {
@@ -1460,16 +1590,23 @@ class NativeSettingsView(
         }
         /** 用弹窗里当前的输入构造渠道，不要求先保存。 */
         fun draftChannel(): ArtworkChannel = base.copy(baseUrl = value("baseUrl"), enabled = enabled)
-        dialogActionButton(actionsRow, R.string.settings_native_done) {
-            val next = base.copy(baseUrl = value("baseUrl"), enabled = enabled)
-            actions.onUpdate { current ->
-                val list = current.artworkChannels.toMutableList()
-                val at = list.indexOfFirst { it.kind == next.kind }
-                if (at >= 0) list[at] = next else list += next
-                current.copy(artworkChannels = list)
+        var channelCommitted = false
+        fun saveChannelAndDismiss() {
+            if (channelCommitted) return
+            channelCommitted = true
+            val url = value("baseUrl")
+            if (url.isNotBlank() || base.baseUrl.isNotBlank()) {
+                val next = base.copy(baseUrl = url, enabled = enabled)
+                actions.onUpdate { current ->
+                    val list = current.artworkChannels.toMutableList()
+                    val at = list.indexOfFirst { it.kind == next.kind }
+                    if (at >= 0) list[at] = next else list += next
+                    current.copy(artworkChannels = list)
+                }
             }
             modal.dismiss()
         }
+        modal.setOnCancelListener { saveChannelAndDismiss() }
 
         // 用当前输入直接测，不必先保存；结果就地显示。
         dialogActionButton(actionsRow, R.string.settings_channel_test) {
@@ -2006,27 +2143,12 @@ class NativeSettingsView(
             if (secret) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(session.draft(section).value(key))
             setSelection(text.length)
-            onBack = { cancelEdit() }
+            onBack = { finish() }
         }
         content.addView(editor, LayoutParams(LayoutParams.MATCH_PARENT, context.vDp(56)))
-        dialogButton(content, R.string.settings_native_done) { finish() }
-        var imeHiddenByBack = false
-        modal.setOnKeyListener { _, code, event ->
-            if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) &&
-                event.action == KeyEvent.ACTION_DOWN
-            ) {
-                if (imeHiddenByBack) {
-                    cancelEdit()
-                } else if (editor?.isImeVisible() == true) {
-                    imeHiddenByBack = true
-                    editor?.hideKeyboard()
-                } else {
-                    cancelEdit()
-                }
-                true
-            } else false
-        }
-        modal.setOnCancelListener { cancelEdit() }
+        content.addView(context.textView("按键盘完成或返回键自动保存", 12f, ViewTheme.textTertiary),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = context.vDp(8) })
+        modal.setOnCancelListener { finish() }
         modal.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         showModal(modal, "field:$key") { editor.requestFocus() }
     }
@@ -2227,11 +2349,9 @@ class NativeSettingsView(
         onShow()
     }
 
-    /** Library opens on its first segment; other sections use their first real row. */
+    /** Opens on the first real control in the current section/detail pane. */
     private fun firstContentKey(): String =
-        if (session.section == NativeSettingsSection.LIBRARY && "library-tab:alist" in focusTargets) {
-            "library-tab:alist"
-        } else controls.keys.firstOrNull {
+        controls.keys.firstOrNull {
             !it.startsWith("rail:") && it != "phone"
         } ?: "rail:${session.section.name}"
 
@@ -2268,6 +2388,14 @@ class NativeSettingsView(
 
     fun handleBack() {
         if (dialog?.isShowing == true) { dialog?.cancel(); return }
+        if (session.section == NativeSettingsSection.LIBRARY && session.selectedLibrarySource != null) {
+            val lastKey = session.selectedLibrarySource
+            session.selectedLibrarySource = null
+            session.inContent = true
+            snapshot?.let { render(it, actions) }
+            doOnLayout { scheduleFocus("library-source-$lastKey") }
+            return
+        }
         when (KeyRouting.settingsBack(session.inContent, session.section == NativeSettingsSection.AUTH, false)) {
             KeyRouting.SettingsBackAction.CLOSE_AUTH -> enter(NativeSettingsSection.ONLINE)
             KeyRouting.SettingsBackAction.RETURN_TO_RAIL -> returnToRail()
@@ -2320,6 +2448,360 @@ class NativeSettingsView(
         dispose()
         super.onDetachedFromWindow()
     }
+    private fun refreshLibrarySourceRowLabels(state: NativeSettingsSnapshot) {
+        val pan115Store = com.reelix.app.data.pan115.Pan115CredentialStore.create(context)
+        librarySourceRows["emby"]?.bind(
+            context.getString(R.string.settings_library_emby),
+            if (state.settings.embyEnabled) "已启用 ›" else "未启用 ›",
+            state.settings.embyUrl.ifBlank { "未配置" },
+        )
+        librarySourceRows["alist"]?.bind(
+            "AList / OpenList",
+            if (state.settings.alistEnabled) "已启用 ›" else "未启用 ›",
+            state.settings.alistUrl.ifBlank { "未配置" },
+        )
+        librarySourceRows["webdav"]?.bind(
+            context.getString(R.string.settings_library_webdav),
+            if (state.settings.webdavEnabled) "已启用 ›" else "未启用 ›",
+            state.settings.webdavUrl.ifBlank { "未配置" },
+        )
+        librarySourceRows["smb"]?.bind(
+            "SMB 局域网共享",
+            if (state.settings.smbEnabled) "已启用 ›" else "未启用 ›",
+            listOf(state.settings.smbHost, state.settings.smbShare).filter { it.isNotBlank() }.joinToString("/").ifBlank { "未配置" },
+        )
+        librarySourceRows["pan115_web"]?.bind(
+            "115 网页直连（测试）",
+            if (state.settings.pan115WebEnabled) "已启用 ›" else "未启用 ›",
+            when {
+                !pan115Store.isLoggedIn() -> "未登录"
+                pan115Store.loadRootName().isBlank() -> "已登录 · 未选目录"
+                else -> "已登录 · 目录：${pan115Store.loadRootName()}"
+            },
+        )
+        com.reelix.app.data.cloudpan.CloudPanKeys.NEW_CLOUD_KEYS.forEach { key ->
+            val cStore = com.reelix.app.data.cloudpan.CloudPanCredentialStore.create(context, key)
+            val enabled = when (key) {
+                com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB -> state.settings.quarkWebEnabled
+                com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB -> state.settings.ucWebEnabled
+                com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV -> state.settings.cloud189TvEnabled
+                else -> false
+            }
+            librarySourceRows[key]?.bind(
+                com.reelix.app.data.cloudpan.CloudPanKeys.displayName(key),
+                if (enabled) "已启用 ›" else "未启用 ›",
+                when {
+                    !cStore.isLoggedIn() -> "未登录"
+                    cStore.loadRootName().isBlank() -> "已登录 · 未选目录"
+                    else -> "已登录 · 目录：${cStore.loadRootName()}"
+                },
+            )
+        }
+    }
+
+    private fun showLibrarySourceDialog(sourceKey: String) {
+        val state = snapshot ?: return
+        val label = when (sourceKey) {
+            "pan115_web" -> "115 网页直连（测试）"
+            com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB -> com.reelix.app.data.cloudpan.CloudPanKeys.displayName(com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB)
+            com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB -> com.reelix.app.data.cloudpan.CloudPanKeys.displayName(com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB)
+            com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV -> com.reelix.app.data.cloudpan.CloudPanKeys.displayName(com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV)
+            "webdav" -> context.getString(R.string.settings_library_webdav)
+            "emby" -> context.getString(R.string.settings_library_emby)
+            "smb" -> "SMB 局域网共享"
+            else -> "AList / OpenList"
+        }
+        sourceDialog?.dismiss()
+        val modal = Dialog(context).apply {
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            window?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window?.attributes = window?.attributes?.apply { dimAmount = 0.72f }
+        }
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(list, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.vDp(24), context.vDp(20), context.vDp(24), context.vDp(20))
+            background = roundedBackground(ViewTheme.surface, context.vDp(12), context.vDp(1), ViewTheme.focusRing)
+            addView(context.textView(label, 20f, ViewTheme.textPrimary))
+            addView(context.textView("按返回键关闭", 12f, ViewTheme.textTertiary),
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.vDp(2); bottomMargin = context.vDp(12)
+                })
+            addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        modal.setContentView(card)
+        val dm = context.resources.displayMetrics
+        modal.window?.setLayout((dm.widthPixels * 0.76f).toInt(), LayoutParams.WRAP_CONTENT)
+
+        val rows = mutableMapOf<String, Pair<NativeSettingRow, () -> Unit>>()
+        var lastFocusedRow: NativeSettingRow? = null
+        fun addDialogRow(id: String, title: String, value: () -> String, hint: (() -> String)? = null, onClick: () -> Unit): NativeSettingRow {
+            val r = NativeSettingRow(context)
+            fun sync() = r.bind(title, value(), hint?.invoke().orEmpty())
+            sync()
+            r.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) lastFocusedRow = r }
+            r.setOnClickListener {
+                lastFocusedRow = r
+                onClick()
+            }
+            rows[id] = r to ::sync
+            list.addView(r, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.vDp(8)
+            })
+            return r
+        }
+        fun refreshAll() {
+            rows.values.forEach { it.second() }
+            snapshot?.let(::refreshLibrarySourceRowLabels)
+        }
+        val dialogStatusView = context.textView("", 12f, ViewTheme.textTertiary).apply {
+            visibility = View.GONE
+        }
+        list.addView(dialogStatusView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.vDp(8)
+        })
+        fun runDialogTask(operation: suspend () -> String) {
+            if (!busy.add("alist")) return
+            results["alist"] = "测试中…"
+            dialogStatusView.text = "测试中…"
+            dialogStatusView.visibility = View.VISIBLE
+            refreshAll()
+            scope.launch {
+                val msg = try {
+                    operation()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    "测试失败：${e.message.orEmpty()}"
+                } finally {
+                    busy.remove("alist")
+                }
+                results["alist"] = msg
+                dialogStatusView.text = msg
+                dialogStatusView.visibility = if (msg.isBlank()) View.GONE else View.VISIBLE
+                if (msg.isNotBlank()) {
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                refreshAll()
+            }
+        }
+        fun openField(fieldKey: String, fieldLabel: String, secret: Boolean = false) {
+            showEditor(fieldKey, fieldLabel, secret, NativeSettingsSection.LIBRARY)
+            dialog?.setOnDismissListener {
+                dialog = null
+                refreshAll()
+                lastFocusedRow?.post { lastFocusedRow?.requestFocus() }
+            }
+        }
+        fun s() = snapshot?.settings ?: state.settings
+        fun toggleLabel(on: Boolean) = if (on) "已启用" else "未启用"
+
+        when (sourceKey) {
+            "emby" -> {
+                addDialogRow("enabled", "启用 Emby", { toggleLabel(s().embyEnabled) }) {
+                    actions.onUpdate { it.copy(embyEnabled = !it.embyEnabled) }; refreshAll()
+                }
+                addDialogRow("embyUrl", context.getString(R.string.settings_address), { s().embyUrl.ifBlank { "未填写" } }) {
+                    openField("embyUrl", context.getString(R.string.settings_address))
+                }
+                addDialogRow("embyApiKey", context.getString(R.string.settings_native_api_key), { if (s().embyApiKey.isBlank()) "未填写" else "已设置" }) {
+                    openField("embyApiKey", context.getString(R.string.settings_native_api_key), secret = true)
+                }
+                addDialogRow("embyUser", context.getString(R.string.settings_username), { s().embyUser.ifBlank { "未填写" } }) {
+                    openField("embyUser", context.getString(R.string.settings_username))
+                }
+                addDialogRow("embyPass", context.getString(R.string.settings_password), { if (s().embyPass.isBlank()) "未填写" else "已设置" }) {
+                    openField("embyPass", context.getString(R.string.settings_password), secret = true)
+                }
+                addDialogRow("test", context.getString(R.string.settings_test_connection), { results["alist"].orEmpty().ifBlank { "点击测试" } }) {
+                    runDialogTask { actions.onTestConnection(s().copy(librarySource = "EMBY")).message }
+                }
+            }
+            "webdav" -> {
+                addDialogRow("enabled", "启用 WebDAV", { toggleLabel(s().webdavEnabled) }) {
+                    actions.onUpdate { it.copy(webdavEnabled = !it.webdavEnabled) }; refreshAll()
+                }
+                addDialogRow("webdavUrl", context.getString(R.string.settings_address), { s().webdavUrl.ifBlank { "未填写" } }) {
+                    openField("webdavUrl", context.getString(R.string.settings_address))
+                }
+                addDialogRow("webdavUser", context.getString(R.string.settings_username), { s().webdavUser.ifBlank { "未填写" } }) {
+                    openField("webdavUser", context.getString(R.string.settings_username))
+                }
+                addDialogRow("webdavPass", context.getString(R.string.settings_password), { if (s().webdavPass.isBlank()) "未填写" else "已设置" }) {
+                    openField("webdavPass", context.getString(R.string.settings_password), secret = true)
+                }
+                addDialogRow("test", context.getString(R.string.settings_test_connection), { results["alist"].orEmpty().ifBlank { "点击测试" } }) {
+                    runDialogTask { actions.onTestConnection(s().copy(librarySource = "WEBDAV")).message }
+                }
+            }
+            "smb" -> {
+                addDialogRow("enabled", "启用 SMB", { toggleLabel(s().smbEnabled) }) {
+                    actions.onUpdate { it.copy(smbEnabled = !it.smbEnabled) }; refreshAll()
+                }
+                addDialogRow("smbHost", context.getString(R.string.settings_smb_host), { s().smbHost.ifBlank { "未填写" } }) {
+                    openField("smbHost", context.getString(R.string.settings_smb_host))
+                }
+                addDialogRow("smbShare", context.getString(R.string.settings_smb_share), { s().smbShare.ifBlank { "未填写" } }) {
+                    openField("smbShare", context.getString(R.string.settings_smb_share))
+                }
+                addDialogRow("smbPath", context.getString(R.string.settings_smb_path), { s().smbPath.ifBlank { "/" } }) {
+                    openField("smbPath", context.getString(R.string.settings_smb_path))
+                }
+                addDialogRow("smbUser", context.getString(R.string.settings_username), { s().smbUser.ifBlank { "未填写" } }) {
+                    openField("smbUser", context.getString(R.string.settings_username))
+                }
+                addDialogRow("smbPass", context.getString(R.string.settings_password), { if (s().smbPass.isBlank()) "未填写" else "已设置" }) {
+                    openField("smbPass", context.getString(R.string.settings_password), secret = true)
+                }
+                addDialogRow("test", context.getString(R.string.settings_test_connection), { results["alist"].orEmpty().ifBlank { "点击测试" } }) {
+                    runDialogTask { actions.onTestConnection(s().copy(librarySource = "SMB")).message }
+                }
+            }
+            "pan115_web" -> {
+                val store = com.reelix.app.data.pan115.Pan115CredentialStore.create(context)
+                list.addView(context.textView(com.reelix.app.data.pan115.Pan115ScanLimits.RISK_NOTICE,
+                    12f, ViewTheme.textTertiary),
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.vDp(10) })
+                addDialogRow("enabled", "启用 115 网页直连（测试）", { toggleLabel(s().pan115WebEnabled) }) {
+                    actions.onUpdate { it.copy(pan115WebEnabled = !it.pan115WebEnabled) }; refreshAll()
+                }
+                addDialogRow("qr", context.getString(R.string.settings_pan_login_title),
+                    { if (store.isLoggedIn()) "已登录" else "未登录" },
+                    { "使用 115 App 扫码登录（TV 端协议，独立加密存储）" }) {
+                    Pan115SettingsDialog.showQrLogin(context, scope) {
+                        refreshAll()
+                        lastFocusedRow?.post { lastFocusedRow?.requestFocus() }
+                    }
+                }
+                addDialogRow("dir", context.getString(R.string.settings_library_root),
+                    { store.loadRootName().ifBlank { "未选择（必选）" } },
+                    { "仅扫描选定的单个子目录（最多 3 层 / 30 目录，限速 1s/次）" }) {
+                    if (!store.isLoggedIn()) {
+                        android.widget.Toast.makeText(context, "请先扫码登录 115", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        Pan115SettingsDialog.showDirectoryPicker(context, scope) { _, _ ->
+                            refreshAll()
+                            lastFocusedRow?.post { lastFocusedRow?.requestFocus() }
+                        }
+                    }
+                }
+                addDialogRow("logout", context.getString(R.string.settings_clear_cache),
+                    { "退出登录" }, { "清空 115 加密凭证、选定目录与本地缓存" }) {
+                    store.clearAll()
+                    refreshAll()
+                }
+            }
+            com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB,
+            com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB,
+            com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV -> {
+                val cStore = com.reelix.app.data.cloudpan.CloudPanCredentialStore.create(context, sourceKey)
+                val displayName = com.reelix.app.data.cloudpan.CloudPanKeys.displayName(sourceKey)
+                fun isEnabled(): Boolean = when (sourceKey) {
+                    com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB -> s().quarkWebEnabled
+                    com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB -> s().ucWebEnabled
+                    else -> s().cloud189TvEnabled
+                }
+                list.addView(context.textView(com.reelix.app.data.cloudpan.CloudPanKeys.riskNotice(sourceKey),
+                    12f, ViewTheme.textTertiary),
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.vDp(10) })
+                addDialogRow("enabled", "启用 $displayName", { toggleLabel(isEnabled()) }) {
+                    actions.onUpdate {
+                        when (sourceKey) {
+                            com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB -> it.copy(quarkWebEnabled = !it.quarkWebEnabled)
+                            com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB -> it.copy(ucWebEnabled = !it.ucWebEnabled)
+                            else -> it.copy(cloud189TvEnabled = !it.cloud189TvEnabled)
+                        }
+                    }
+                    refreshAll()
+                }
+                addDialogRow("qr", "扫码登录 $displayName",
+                    { if (cStore.isLoggedIn()) "已登录" else "未登录" },
+                    { "纯本地扫码登录（独立加密存储，不经中转）" }) {
+                    CloudPanSettingsDialog.showQrLogin(context, scope, sourceKey) {
+                        refreshAll()
+                        lastFocusedRow?.post { lastFocusedRow?.requestFocus() }
+                    }
+                }
+                addDialogRow("dir", context.getString(R.string.settings_library_root),
+                    { cStore.loadRootName().ifBlank { "未选择（必选）" } },
+                    { "仅扫描选定的单个子目录（最多 3 层 / 60 请求，限速 1s/次）" }) {
+                    if (!cStore.isLoggedIn()) {
+                        android.widget.Toast.makeText(context, "请先扫码登录 $displayName", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        CloudPanSettingsDialog.showDirectoryPicker(context, scope, sourceKey) { _, _ ->
+                            refreshAll()
+                            lastFocusedRow?.post { lastFocusedRow?.requestFocus() }
+                        }
+                    }
+                }
+                addDialogRow("test", "测试连接", { "点击测试 ›" }, { "验证当前登录态与目录访问" }) {
+                    if (!cStore.isLoggedIn()) {
+                        android.widget.Toast.makeText(context, "请先扫码登录 $displayName", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        runDialogTask {
+                            val res = when (sourceKey) {
+                                com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV ->
+                                    com.reelix.app.data.cloudpan.Cloud189TvClient(cStore).testConnection()
+                                else ->
+                                    com.reelix.app.data.cloudpan.QuarkUcClient(
+                                        com.reelix.app.data.cloudpan.CloudPanProviderConfig.forKey(sourceKey)!!,
+                                        cStore,
+                                    ).testConnection()
+                            }
+                            res.getOrElse { "连接失败：${it.message.orEmpty()}" }
+                        }
+                    }
+                }
+                addDialogRow("logout", context.getString(R.string.settings_clear_cache),
+                    { "退出登录" }, { "清空 $displayName 加密凭证与目录映射" }) {
+                    cStore.clearAll()
+                    refreshAll()
+                }
+            }
+            else -> {
+                addDialogRow("enabled", "启用 AList / OpenList", { toggleLabel(s().alistEnabled) }) {
+                    actions.onUpdate { it.copy(alistEnabled = !it.alistEnabled) }; refreshAll()
+                }
+                addDialogRow("url", context.getString(R.string.settings_address), { s().alistUrl.ifBlank { "未填写" } }) {
+                    openField("url", context.getString(R.string.settings_address))
+                }
+                addDialogRow("user", context.getString(R.string.settings_username), { s().alistUser.ifBlank { "未填写" } }) {
+                    openField("user", context.getString(R.string.settings_username))
+                }
+                addDialogRow("pass", context.getString(R.string.settings_password), { if (s().alistPass.isBlank()) "未填写" else "已设置" }) {
+                    openField("pass", context.getString(R.string.settings_password), secret = true)
+                }
+                addDialogRow("root", context.getString(R.string.settings_library_root), { s().alistScanRoot.ifBlank { "/" } }) {
+                    openField("root", context.getString(R.string.settings_library_root))
+                }
+                addDialogRow("test", context.getString(R.string.settings_test_connection), { results["alist"].orEmpty().ifBlank { "点击测试" } }) {
+                    runDialogTask { actions.onTestConnection(s().copy(librarySource = "ALIST")).message }
+                }
+            }
+        }
+
+        sourceDialogRefresh = ::refreshAll
+        sourceDialog = modal
+        modal.setOnShowListener {
+            rows.values.firstOrNull()?.first?.requestFocus()
+        }
+        modal.setOnDismissListener {
+            sourceDialog = null
+            sourceDialogRefresh = null
+            snapshot?.let(::refreshLibrarySourceRowLabels)
+            session.inContent = true
+            focusTargets["library-source-$sourceKey"]?.post {
+                focusTargets["library-source-$sourceKey"]?.requestFocus()
+            }
+        }
+        modal.show()
+    }
+
     fun dispose() {
         if (disposed) return
         disposed = true
@@ -2328,6 +2810,9 @@ class NativeSettingsView(
         pendingFocus = null
         dialog?.dismiss()
         dialog = null
+        sourceDialog?.dismiss()
+        sourceDialog = null
+        sourceDialogRefresh = null
         cancelAnchoredChoicePopupFocus(this)
         scope.cancel()
     }

@@ -47,7 +47,7 @@ fun PlayProgressEntity.withEffectiveArtwork(repo: LibraryRepository): PlayProgre
 }
 
 /** Sources that belong to the private library rather than an online TVBox site. */
-val LIBRARY_SOURCE_KEYS = setOf("alist", "webdav", "emby")
+val LIBRARY_SOURCE_KEYS = setOf("alist", "webdav", "emby", "smb", "pan115_web", "quark_web", "uc_web", "cloud189_tv")
 
 /**
  * Sources whose drive API supports deleting files. Emby stays read-only and online

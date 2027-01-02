@@ -121,7 +121,7 @@ internal class SystemMediaPlayerEngine(private val context: Context) : PlaybackE
         networkMeter = NetworkSpeedMeter(SystemClock.elapsedRealtime()).apply {
             begin(SystemClock.elapsedRealtime(), observable = url.startsWith("http", true), local = !url.startsWith("http", true))
         }
-        val playbackUrl = if (url.startsWith("http", true) && PlayerFactory.isHlsUrl(url)) {
+        val playbackUrl = if (url.startsWith("http", true) && PlayerFactory.isHlsUrl(url, headers)) {
             var created: HlsStreamProxy? = null
             runCatching {
                 created = HlsStreamProxy(headers)

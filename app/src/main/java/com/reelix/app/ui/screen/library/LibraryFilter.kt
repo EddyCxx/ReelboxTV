@@ -23,5 +23,9 @@ fun librarySourceLabel(sourceKey: String): String = when (sourceKey.lowercase())
     "webdav" -> "WebDAV"
     "emby" -> "Emby"
     "smb" -> "SMB"
+    "pan115_web" -> "115"
+    "quark_web" -> "夸克"
+    "uc_web" -> "UC"
+    "cloud189_tv" -> "天翼"
     else -> "Alist"
 }

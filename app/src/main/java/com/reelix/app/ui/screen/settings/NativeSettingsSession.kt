@@ -16,8 +16,10 @@ class NativeSettingsDraft {
 
 class NativeSettingsSession {
     var section = NativeSettingsSection.LIBRARY
-    /** Which source panel the library page shows: alist / webdav / emby / smb. */
+    /** Which source panel the library page shows: alist / webdav / emby / smb / pan115_web. */
     var librarySourceTab: String = "alist"
+    /** Non-null when inside a specific library source detail view; null shows overview list. */
+    var selectedLibrarySource: String? = null
     var inContent = false
     var focusKey = "rail:LIBRARY"
     val contentFocus = mutableMapOf<NativeSettingsSection, String>()
@@ -27,6 +29,7 @@ class NativeSettingsSession {
     fun draft(section: NativeSettingsSection): NativeSettingsDraft = drafts.getOrPut(section) { NativeSettingsDraft() }
     fun reset() {
         section = NativeSettingsSection.LIBRARY
+        selectedLibrarySource = null
         inContent = false
         focusKey = "rail:LIBRARY"
         contentFocus.clear()

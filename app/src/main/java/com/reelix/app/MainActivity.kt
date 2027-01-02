@@ -553,12 +553,20 @@ private fun ReelboxRoot(
     val configuredLibrarySources = remember(
         settings.alistUrl, settings.webdavUrl, settings.embyUrl, settings.smbHost, settings.smbShare,
         settings.alistEnabled, settings.webdavEnabled, settings.embyEnabled, settings.smbEnabled,
+        settings.pan115WebEnabled,
+        settings.quarkWebEnabled,
+        settings.ucWebEnabled,
+        settings.cloud189TvEnabled,
     ) {
         buildMap {
             if (settings.alistEnabled && settings.alistUrl.isNotBlank()) put("alist", Unit)
             if (settings.webdavEnabled && settings.webdavUrl.isNotBlank()) put("webdav", Unit)
             if (settings.embyEnabled && settings.embyUrl.isNotBlank()) put("emby", Unit)
             if (settings.smbEnabled && settings.smbHost.isNotBlank() && settings.smbShare.isNotBlank()) put("smb", Unit)
+            if (settings.pan115WebEnabled) put("pan115_web", Unit)
+            if (settings.quarkWebEnabled) put(com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB, Unit)
+            if (settings.ucWebEnabled) put(com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB, Unit)
+            if (settings.cloud189TvEnabled) put(com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV, Unit)
         }.keys.toList()
     }
     val libraryUrl = when {
@@ -601,6 +609,10 @@ private fun ReelboxRoot(
         settings.webdavEnabled,
         settings.embyEnabled,
         settings.smbEnabled,
+        settings.pan115WebEnabled,
+        settings.quarkWebEnabled,
+        settings.ucWebEnabled,
+        settings.cloud189TvEnabled,
     ) {
         LibraryRepository(buildMap {
             if (settings.alistEnabled && settings.alistUrl.isNotBlank()) put("alist", AlistClient(baseUrl = settings.alistUrl))
@@ -610,6 +622,31 @@ private fun ReelboxRoot(
                 put("emby", EmbyClient(settings.embyUrl, settings.embyApiKey, settings.embyUser, settings.embyPass))
             if (settings.smbEnabled && settings.smbHost.isNotBlank() && settings.smbShare.isNotBlank())
                 put("smb", SmbClient(settings.smbHost, settings.smbShare, settings.smbPath, settings.smbUser, settings.smbPass))
+            if (settings.pan115WebEnabled)
+                put("pan115_web", com.reelix.app.data.pan115.Pan115Client(com.reelix.app.data.pan115.Pan115CredentialStore.create(context)))
+            if (settings.quarkWebEnabled)
+                put(
+                    com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB,
+                    com.reelix.app.data.cloudpan.QuarkUcClient(
+                        com.reelix.app.data.cloudpan.CloudPanProviderConfig.QUARK,
+                        com.reelix.app.data.cloudpan.CloudPanCredentialStore.create(context, com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB),
+                    ),
+                )
+            if (settings.ucWebEnabled)
+                put(
+                    com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB,
+                    com.reelix.app.data.cloudpan.QuarkUcClient(
+                        com.reelix.app.data.cloudpan.CloudPanProviderConfig.UC,
+                        com.reelix.app.data.cloudpan.CloudPanCredentialStore.create(context, com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB),
+                    ),
+                )
+            if (settings.cloud189TvEnabled)
+                put(
+                    com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV,
+                    com.reelix.app.data.cloudpan.Cloud189TvClient(
+                        com.reelix.app.data.cloudpan.CloudPanCredentialStore.create(context, com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV),
+                    ),
+                )
         }.ifEmpty { mapOf("alist" to AlistClient(baseUrl = settings.alistUrl)) })
     }
     // Emby authenticates with its API key; the others use user/password.
@@ -619,6 +656,10 @@ private fun ReelboxRoot(
             put("webdav", settings.webdavUser to settings.webdavPass)
             put("emby", settings.embyUser to settings.embyApiKey)
             put("smb", settings.smbUser to settings.smbPass)
+            put("pan115_web", "qr" to "qr")
+            put(com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB, "qr" to "qr")
+            put(com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB, "qr" to "qr")
+            put(com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV, "qr" to "qr")
         }
     }
     val librarySourceAddresses = {
@@ -627,6 +668,10 @@ private fun ReelboxRoot(
             put("webdav", settings.webdavUrl)
             put("emby", settings.embyUrl)
             put("smb", if (settings.smbHost.isBlank()) "" else "smb://${settings.smbHost}/${settings.smbShare}")
+            put("pan115_web", "https://webapi.115.com")
+            put(com.reelix.app.data.cloudpan.CloudPanKeys.QUARK_WEB, "https://pan.quark.cn")
+            put(com.reelix.app.data.cloudpan.CloudPanKeys.UC_WEB, "https://drive.uc.cn")
+            put(com.reelix.app.data.cloudpan.CloudPanKeys.CLOUD189_TV, "https://api.cloud.189.cn")
         }
     }
     val libraryState by libraryRepo.state.collectAsStateWithLifecycle()
@@ -1063,8 +1108,8 @@ private fun ReelboxRoot(
                 serverUrl = libraryUrl,
                 sourceCredentials = librarySourceCredentials(),
                 sourceAddresses = librarySourceAddresses(),
-                allowScan = libraryOpened && settings.autoScan,
-                checkForUpdates = libraryOpened && settings.autoScan,
+                allowScan = libraryOpened && settings.autoScan && settings.libraryAutoRefresh,
+                checkForUpdates = libraryOpened && settings.autoScan && settings.libraryAutoRefresh,
             )
         }
     }

@@ -53,6 +53,11 @@ class SettingsRepository(context: Context) {
         val webdavEnabled: Boolean = false,
         val embyEnabled: Boolean = false,
         val smbEnabled: Boolean = false,
+        val pan115WebEnabled: Boolean = false,
+        val quarkWebEnabled: Boolean = false,
+        val ucWebEnabled: Boolean = false,
+        val cloud189TvEnabled: Boolean = false,
+        val libraryAutoRefresh: Boolean = false,
         val webdavUrl: String = "",
         val webdavUser: String = "",
         val webdavPass: String = "",
@@ -157,6 +162,11 @@ class SettingsRepository(context: Context) {
         webdavEnabled = prefs.getBoolean(KEY_WEBDAV_ENABLED, false),
         embyEnabled = prefs.getBoolean(KEY_EMBY_ENABLED, false),
         smbEnabled = prefs.getBoolean(KEY_SMB_ENABLED, false),
+        pan115WebEnabled = prefs.getBoolean(KEY_PAN115_WEB_ENABLED, false),
+        quarkWebEnabled = prefs.getBoolean(KEY_QUARK_WEB_ENABLED, false),
+        ucWebEnabled = prefs.getBoolean(KEY_UC_WEB_ENABLED, false),
+        cloud189TvEnabled = prefs.getBoolean(KEY_CLOUD189_TV_ENABLED, false),
+        libraryAutoRefresh = prefs.getBoolean(KEY_LIBRARY_AUTO_REFRESH, false),
         webdavUrl = prefs.getString(KEY_WEBDAV_URL, "") ?: "",
         webdavUser = prefs.getString(KEY_WEBDAV_USER, "") ?: "",
         webdavPass = prefs.getString(KEY_WEBDAV_PASS, "") ?: "",
@@ -210,6 +220,11 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_WEBDAV_ENABLED, next.webdavEnabled)
             .putBoolean(KEY_EMBY_ENABLED, next.embyEnabled)
             .putBoolean(KEY_SMB_ENABLED, next.smbEnabled)
+            .putBoolean(KEY_PAN115_WEB_ENABLED, next.pan115WebEnabled)
+            .putBoolean(KEY_QUARK_WEB_ENABLED, next.quarkWebEnabled)
+            .putBoolean(KEY_UC_WEB_ENABLED, next.ucWebEnabled)
+            .putBoolean(KEY_CLOUD189_TV_ENABLED, next.cloud189TvEnabled)
+            .putBoolean(KEY_LIBRARY_AUTO_REFRESH, next.libraryAutoRefresh)
             .putString(KEY_WEBDAV_URL, next.webdavUrl)
             .putString(KEY_WEBDAV_USER, next.webdavUser)
             .putString(KEY_WEBDAV_PASS, next.webdavPass)
@@ -284,6 +299,11 @@ class SettingsRepository(context: Context) {
         private const val KEY_EMBY_USER = "emby_user"
         private const val KEY_EMBY_PASS = "emby_pass"
         private const val KEY_SMB_ENABLED = "library_smb_enabled"
+        private const val KEY_PAN115_WEB_ENABLED = "library_pan115_web_enabled"
+        private const val KEY_QUARK_WEB_ENABLED = "library_quark_web_enabled"
+        private const val KEY_UC_WEB_ENABLED = "library_uc_web_enabled"
+        private const val KEY_CLOUD189_TV_ENABLED = "library_cloud189_tv_enabled"
+        private const val KEY_LIBRARY_AUTO_REFRESH = "library_auto_refresh"
         private const val KEY_SMB_HOST = "smb_host"
         private const val KEY_SMB_SHARE = "smb_share"
         private const val KEY_SMB_PATH = "smb_path"

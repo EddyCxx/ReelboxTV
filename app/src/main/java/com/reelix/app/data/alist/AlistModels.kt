@@ -64,6 +64,7 @@ data class AlistFileData(
     @SerialName("is_dir") val isDir: Boolean = false,
     @SerialName("raw_url") val rawUrl: String = "",
     val provider: String = "",
+    val headers: Map<String, String> = emptyMap(),
 ) {
     val isVideo: Boolean
         get() = !isDir && name.substringAfterLast('.', "").lowercase() in AlistFileItem.VIDEO_EXTS

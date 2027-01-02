@@ -51,12 +51,155 @@ class LibraryView(
     private val statsText = context.textView("", 11f, ViewTheme.textTertiary)
     private val refreshStatus = context.textView("", 12f, ViewTheme.textSecondary)
     private var refreshing = false
-    private val refreshButton = FilterChip(
-        context, context.getString(R.string.library_refresh),
+    private var refreshAnimator: android.animation.ObjectAnimator? = null
+    private val refreshIconView = android.widget.ImageView(context).apply {
+        setImageResource(R.drawable.ic_library_refresh)
+        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+    }
+    private val refreshButton = buildIconButton(
+        icon = refreshIconView,
+        description = context.getString(R.string.library_refresh),
         onClick = { if (!refreshing) onRefresh() },
-        onDown = { focusDownFromFilterRow() },
-        onUp = onExitTop,
     )
+    private val folderButton = buildIconButton(
+        icon = android.widget.ImageView(context).apply {
+            setImageResource(R.drawable.ic_library_folder)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        },
+        description = context.getString(R.string.library_manage_directories),
+        onClick = onManageDirectories,
+    )
+
+    private fun applyIconButtonStyle(
+        container: android.widget.FrameLayout,
+        icon: android.widget.ImageView,
+        bg: android.graphics.drawable.GradientDrawable,
+        focused: Boolean,
+        isRefreshing: Boolean,
+    ) {
+        when {
+            focused -> {
+                bg.setColor(0xFFFFFFFF.toInt())
+                bg.setStroke(0, 0x00000000)
+                icon.setColorFilter(0xFF0F172A.toInt())
+                container.animate().scaleX(1.08f).scaleY(1.08f).setDuration(120).start()
+            }
+            isRefreshing -> {
+                bg.setColor(0x3860A5FA)
+                bg.setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), 0xCC93C5FD.toInt())
+                icon.setColorFilter(0xFFBFDBFE.toInt())
+                container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+            }
+            else -> {
+                bg.setColor(0x1AFFFFFF)
+                bg.setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), 0x28FFFFFF)
+                icon.setColorFilter(0xFFE2E8F0.toInt())
+                container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+            }
+        }
+        container.invalidate()
+        icon.invalidate()
+    }
+
+    private fun lastVisibleChip(): FilterChip? =
+        LibraryFilter.entries.mapNotNull { chips[it] }.lastOrNull { it.visibility == VISIBLE }
+
+    private fun bindFilterRowFocus() {
+        val lastChip = lastVisibleChip()
+        lastChip?.nextFocusRightId = refreshButton.id
+        refreshButton.nextFocusLeftId = lastChip?.id ?: refreshButton.id
+        refreshButton.nextFocusRightId = folderButton.id
+        folderButton.nextFocusLeftId = refreshButton.id
+        folderButton.nextFocusRightId = folderButton.id
+    }
+
+    private fun buildIconButton(
+        icon: android.widget.ImageView,
+        description: String,
+        onClick: () -> Unit,
+    ): android.widget.FrameLayout {
+        val size = context.vDp(36)
+        val iconSize = context.vDp(18)
+        val bg = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+        }
+        icon.isFocusable = false
+        icon.isClickable = false
+        return android.widget.FrameLayout(context).apply {
+            id = View.generateViewId()
+            contentDescription = description
+            background = bg
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            addView(
+                icon,
+                android.widget.FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER),
+            )
+            applyIconButtonStyle(this, icon, bg, focused = false, isRefreshing = false)
+            setOnFocusChangeListener { _, hasFocus ->
+                applyIconButtonStyle(this, icon, bg, focused = hasFocus, isRefreshing = (this === refreshButton && refreshing))
+            }
+            setOnClickListener { onClick() }
+            setOnKeyListener { _, keyCode, event ->
+                when (keyCode) {
+                    android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (event.action == android.view.KeyEvent.ACTION_DOWN) focusDownFromFilterRow()
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (event.action == android.view.KeyEvent.ACTION_DOWN) onExitTop()
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                            if (this === folderButton) {
+                                refreshButton.requestFocus()
+                            } else if (this === refreshButton) {
+                                lastVisibleChip()?.requestFocus()
+                            }
+                        }
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                            if (this === refreshButton) {
+                                folderButton.requestFocus()
+                            }
+                        }
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER,
+                    android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (event.action == android.view.KeyEvent.ACTION_UP) performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            layoutParams = LayoutParams(size, size)
+        }
+    }
+
+    private fun setRefreshSpinning(spinning: Boolean) {
+        (refreshButton.background as? android.graphics.drawable.GradientDrawable)?.let { bg ->
+            applyIconButtonStyle(refreshButton, refreshIconView, bg, focused = refreshButton.hasFocus(), isRefreshing = spinning)
+        }
+        if (spinning) {
+            if (refreshAnimator == null) {
+                refreshAnimator = android.animation.ObjectAnimator.ofFloat(refreshIconView, View.ROTATION, 0f, 360f).apply {
+                    duration = 900L
+                    repeatCount = android.animation.ObjectAnimator.INFINITE
+                    interpolator = android.view.animation.LinearInterpolator()
+                }
+            }
+            if (refreshAnimator?.isStarted != true) refreshAnimator?.start()
+        } else {
+            refreshAnimator?.cancel()
+            refreshIconView.rotation = 0f
+        }
+    }
     private val grid = PosterGridView(
         context = context,
         columns = initialColumns,
@@ -123,7 +266,7 @@ class LibraryView(
                 onDown = { focusDownFromFilterRow() },
                 onUp = onExitTop,
                 focusSwitchDelayMs = 400L,
-            )
+            ).apply { id = View.generateViewId() }
             chips[f] = chip
             filterRow.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, context.vDp(36)).apply {
                 rightMargin = context.vDp(8)
@@ -132,13 +275,11 @@ class LibraryView(
 
         filterRow.addView(View(context), LayoutParams(0, 1, 1f))
 
-        filterRow.addView(refreshButton)
-        filterRow.addView(FilterChip(
-            context, context.getString(R.string.library_manage_directories),
-            onClick = onManageDirectories,
-            onDown = { focusDownFromFilterRow() },
-            onUp = onExitTop,
-        ))
+        filterRow.addView(refreshButton, LayoutParams(context.vDp(36), context.vDp(36)).apply {
+            rightMargin = context.vDp(8)
+        })
+        filterRow.addView(folderButton, LayoutParams(context.vDp(36), context.vDp(36)))
+        bindFilterRowFocus()
         filterRow.addView(
             statsText,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -233,7 +374,8 @@ class LibraryView(
         artworkMessage: String? = null,
     ) {
         refreshing = refreshMessage != null
-        refreshButton.setLabel(context.getString(if (refreshing) R.string.library_refreshing else R.string.library_refresh))
+        refreshButton.contentDescription = context.getString(if (refreshing) R.string.library_refreshing else R.string.library_refresh)
+        setRefreshSpinning(refreshing)
         refreshStatus.text = listOfNotNull(refreshMessage ?: refreshResult, artworkMessage).joinToString("\n")
         refreshStatus.visibility = if (refreshStatus.text.isNotBlank()) VISIBLE else GONE
         progressMap = progress
@@ -345,5 +487,11 @@ class LibraryView(
 
     override fun restoreFocus(index: Int) {
         grid.restoreFocus(index)
+    }
+
+    override fun onDetachedFromWindow() {
+        setRefreshSpinning(false)
+        refreshAnimator = null
+        super.onDetachedFromWindow()
     }
 }

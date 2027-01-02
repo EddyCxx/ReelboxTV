@@ -48,6 +48,7 @@ class VlcPlaybackEngine(
     private var detachedPositionMs: Long? = null
     private var logicalEnd = false
     private var hlsProxy: HlsStreamProxy? = null
+    private var headerProxy: LocalHeaderStreamProxy? = null
     private var sourceKindLabel: String = "UNKNOWN"
     private var seekSeq: Int = 0
     private var activeSeekId: Int = 0
@@ -331,6 +332,8 @@ class VlcPlaybackEngine(
         vlc.stop()
         hlsProxy?.close()
         hlsProxy = null
+        headerProxy?.close()
+        headerProxy = null
         media?.release()
         media = null
         initialAudioId = null
@@ -340,7 +343,7 @@ class VlcPlaybackEngine(
         pendingPosition = resume?.positionMs?.takeIf { it > 0 }
         desiredPlay = resume?.playWhenReady ?: true
         val remote = url.startsWith("http", true)
-        val isHls = remote && PlayerFactory.isHlsUrl(url)
+        val isHls = remote && PlayerFactory.isHlsUrl(url, headers)
         sourceKindLabel = classifySourceKind(url, isHls)
         activeSeekId = 0
         val playbackUrl = if (isHls) {
@@ -349,6 +352,12 @@ class VlcPlaybackEngine(
                 created = HlsStreamProxy(headers)
                 created!!.url(url)
             }.onFailure { created?.close(); created = null }.getOrElse { url }.also { hlsProxy = created }
+        } else if (remote && LocalHeaderStreamProxy.needsProxy(headers)) {
+            var created: LocalHeaderStreamProxy? = null
+            runCatching {
+                created = LocalHeaderStreamProxy(headers)
+                created!!.url(url)
+            }.onFailure { created?.close(); created = null }.getOrElse { url }.also { headerProxy = created }
         } else url
         val playbackHeaders = headers
         networkMeter = NetworkSpeedMeter(SystemClock.elapsedRealtime()).apply {
@@ -490,6 +499,8 @@ class VlcPlaybackEngine(
         media = null
         hlsProxy?.close()
         hlsProxy = null
+        headerProxy?.close()
+        headerProxy = null
         lib.release()
     }
 }
