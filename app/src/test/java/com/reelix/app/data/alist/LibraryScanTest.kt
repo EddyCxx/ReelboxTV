@@ -43,6 +43,6 @@ class LibraryScanTest {
         assertEquals(0, scans)
         assertFalse((repo.state.value as LibraryRepository.LibraryState.Ready).entries.isEmpty())
         assertEquals(cached.failures, repo.currentScan?.failures)
-        assertEquals(cached.archivedVideos, repo.currentScan?.archivedVideos)
+        assertEquals(cached.archivedVideos.map { it.copy(sourceKey = "alist") }, repo.currentScan?.archivedVideos)
     }
 }

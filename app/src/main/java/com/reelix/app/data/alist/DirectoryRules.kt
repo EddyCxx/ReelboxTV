@@ -18,7 +18,12 @@ object DirectoryRules {
         add("/")
         videos.forEach { file ->
             var path = parentDirectory(file.path)
-            while (path != "/") { add(path); path = parentDirectory(path) }
+            while (path != "/") {
+                add(path)
+                val next = parentDirectory(path)
+                if (next == path) break
+                path = next
+            }
         }
     }.sorted()
     fun automatic(path: String, videos: List<AlistVideo>, directories: Collection<String>): DirectoryMode {
