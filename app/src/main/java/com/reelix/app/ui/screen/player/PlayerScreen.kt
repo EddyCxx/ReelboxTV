@@ -212,6 +212,7 @@ fun PlayerScreen(
         )
     }
     var engineResume by remember { mutableStateOf<PlaybackResume?>(null) }
+    var refreshedOnceKey by remember { mutableStateOf<String?>(null) }
     val fallbackTracker = remember { mutableStateOf(PlaybackFallbackTracker()) }
     // 顺序由详情页统一设置；播放器只读取，不再提供独立的正序/倒序按钮。
     val episodesReversed = remember(detail.item.id) { EpisodeOrderSession.reversed(detail.item.id) }
@@ -468,6 +469,21 @@ fun PlayerScreen(
 
             override fun onPlayerError(e: PlaybackException) {
                 if (player !== currentPlayer) return
+                val curEp = episode
+                val isLive115 = curEp != null &&
+                    (com.reelix.app.data.cloudpan.CloudPanKeys.isCloudPanKey(curEp.sourceKey) ||
+                        curEp.playId.startsWith("pan115://") ||
+                        curEp.playId.startsWith("/pan115/pc/"))
+                val refreshKey = "${routeIndex}:${curEp?.index}:${curEp?.playId}"
+                if (isLive115 && curEp != null && curEp.url != null &&
+                    resolveEpisode != null && refreshedOnceKey != refreshKey
+                ) {
+                    refreshedOnceKey = refreshKey
+                    engineResume = PlaybackResume(positionMs = positionMs.coerceAtLeast(0L), playWhenReady = true, audio = null)
+                    episode = curEp.copy(url = null)
+                    android.util.Log.i(TAG, "115 直链播放失败，自动重取一次直链重试")
+                    return
+                }
                 val drmScheme = currentDrmScheme
                 if (drmScheme != null) {
                     error = context.getString(R.string.player_drm_not_configured, drmScheme)

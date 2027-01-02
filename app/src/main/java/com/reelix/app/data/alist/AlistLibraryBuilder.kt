@@ -24,7 +24,13 @@ object AlistLibraryBuilder {
             val groups = sourceFiles.groupBy { file ->
                 val ancestors = mutableListOf<String>()
                 var parent = parentDirectory(file.path)
-                while (true) { ancestors += parent; if (parent == "/") break; parent = parentDirectory(parent) }
+                while (true) {
+                    ancestors += parent
+                    if (parent == "/" || !parent.startsWith("/")) break
+                    val next = parentDirectory(parent)
+                    if (next == parent) break
+                    parent = next
+                }
                 ancestors.reverse()
                 ancestors.firstOrNull { underDirectory(it, mount) && modes[it] == DirectoryMode.WORK } ?: file.path
             }

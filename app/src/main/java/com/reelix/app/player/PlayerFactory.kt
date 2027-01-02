@@ -153,7 +153,7 @@ object PlayerFactory {
             )
             .setConstantBitrateSeekingEnabled(true)
 
-        val type = resolveType(url, mimeHint)
+        val type = resolveType(url, mimeHint, headers)
         return when (type) {
             ContentType.HLS -> HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
@@ -187,20 +187,29 @@ object PlayerFactory {
         context: Context,
         headers: Map<String, String>,
     ): DataSource.Factory {
+        val customUa = headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+            ?.takeIf { it.isNotBlank() }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(DEFAULT_UA)
+            .setUserAgent(customUa ?: DEFAULT_UA)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
             .setKeepPostFor302Redirects(false)
         // 只给需要的请求注入头，避免污染所有请求
+        val remainingHeaders = headers.filterKeys { !it.equals("user-agent", ignoreCase = true) }
         val withHeaders: DataSource.Factory =
-            if (headers.isEmpty()) http
+            if (remainingHeaders.isEmpty()) http
             else ResolvingDataSource.Factory(http) { spec ->
                 val newHeaders = spec.httpRequestHeaders.toMutableMap()
-                headers.forEach { (k, v) -> newHeaders[k] = v }
+                remainingHeaders.forEach { (k, v) -> newHeaders[k] = v }
                 spec.buildUpon().setHttpRequestHeaders(newHeaders).build()
             }
+
+        // Temporary signed streams carrying Cookie (e.g. 115 web-direct) bypass persistent disk cache
+        // so expired URLs and huge video ranges never pollute SimpleCache.
+        if (headers.keys.any { it.equals("cookie", ignoreCase = true) }) {
+            return androidx.media3.datasource.DefaultDataSource.Factory(context, withHeaders)
+        }
 
         return CacheDataSource.Factory()
             .setCache(cache(context))
@@ -213,9 +222,14 @@ object PlayerFactory {
     enum class ContentType { HLS, DASH, PROGRESSIVE }
 
     /** Match the routing rule used by [mediaSource]; used to scope the local HLS proxy. */
-    fun isHlsUrl(url: String): Boolean = resolveType(url, null) == ContentType.HLS
+    fun isHlsUrl(url: String, headers: Map<String, String> = emptyMap()): Boolean =
+        resolveType(url, null, headers) == ContentType.HLS
 
-    private fun resolveType(url: String, mimeHint: String?): ContentType {
+    private fun resolveType(
+        url: String,
+        mimeHint: String?,
+        headers: Map<String, String> = emptyMap(),
+    ): ContentType {
         mimeHint?.let {
             when {
                 it.contains("mpegurl", true) -> return ContentType.HLS
@@ -223,9 +237,11 @@ object PlayerFactory {
             }
         }
         val lower = url.substringBefore('?').lowercase()
+        val hasCookie = headers.keys.any { it.equals("cookie", ignoreCase = true) }
         return when {
             lower.endsWith(".m3u8") || lower.contains(".m3u8") -> ContentType.HLS
             lower.endsWith(".mpd") -> ContentType.DASH
+            hasCookie -> ContentType.PROGRESSIVE
             // 没后缀的猜 HLS：大量 TVBox 源返回的是 xxx/index.m3u8?token=...
             !lower.substringAfterLast('/').contains('.') -> ContentType.HLS
             else -> ContentType.PROGRESSIVE

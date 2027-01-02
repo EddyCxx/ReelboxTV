@@ -278,7 +278,12 @@ class LibraryRepository(
         cacheWriters.clear()
         stores.forEach { (key, value) -> if (value != null) cacheWriters[key] = { scan -> value.writeSnapshot(scan) } }
             val cachedScans = if (!force) stores.mapNotNull { (key, value) ->
-                value?.readSnapshot()?.let { key to it }
+                value?.readSnapshot()?.let { snap ->
+                    key to snap.copy(
+                        videos = snap.videos.map { it.copy(sourceKey = key) },
+                        archivedVideos = snap.archivedVideos.map { it.copy(sourceKey = key) },
+                    )
+                }
             } else emptyList()
             val cached = cachedScans.takeIf { it.isNotEmpty() }?.let { scans ->
                 mergeScans(scans)
@@ -299,18 +304,33 @@ class LibraryRepository(
             _scanStatus.value = ScanStatus(started = true, running = true)
             // Sources scan one after another: OpenWrt-hosted Alist must not get N parallel crawls.
             val scannedBySource = mutableListOf<Pair<String, LibraryScan>>()
+            val failedSources = mutableListOf<String>()
             clients.entries.forEachIndexed { index, (sourceKey, source) ->
                 loading(messages.sourceProgress(index + 1, clients.size))
-                ensureLogin(sourceKey)
-                val scanned = source.scanSnapshot(root, forceRefresh = force || checkNow) { dirs, current ->
-                    _scanStatus.value = _scanStatus.value.copy(directories = dirs)
-                    loading(messages.scanned(dirs, current))
+                try {
+                    ensureLogin(sourceKey)
+                    val scanned = source.scanSnapshot(root, forceRefresh = force || checkNow) { dirs, current ->
+                        _scanStatus.value = _scanStatus.value.copy(directories = dirs)
+                        loading(messages.scanned(dirs, current))
+                    }
+                    // Tag every file with its configured source so the merged scan stays resolvable.
+                    scannedBySource += sourceKey to scanned.copy(
+                        videos = scanned.videos.map { it.copy(sourceKey = sourceKey) },
+                        archivedVideos = scanned.archivedVideos.map { it.copy(sourceKey = sourceKey) },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val label = if (com.reelix.app.data.cloudpan.CloudPanKeys.isCloudPanKey(sourceKey)) {
+                        com.reelix.app.data.cloudpan.CloudPanKeys.displayName(sourceKey)
+                    } else {
+                        sourceKey
+                    }
+                    failedSources += "$label（${e.message?.take(60).orEmpty().ifBlank { "未知错误" }}）"
                 }
-                // Tag every file with its configured source so the merged scan stays resolvable.
-                scannedBySource += sourceKey to scanned.copy(
-                    videos = scanned.videos.map { it.copy(sourceKey = sourceKey) },
-                    archivedVideos = scanned.archivedVideos.map { it.copy(sourceKey = sourceKey) },
-                )
+            }
+            if (scannedBySource.isEmpty() && failedSources.isNotEmpty()) {
+                error("全部片库源扫描失败：${failedSources.joinToString("；")}")
             }
             val scanned = mergeScans(scannedBySource)
 
@@ -324,7 +344,12 @@ class LibraryRepository(
                 stores[key]?.writeSnapshot(value)
             }
             publish(complete)
-            _scanStatus.value = _scanStatus.value.copy(running = false, directories = scanned.directories.size, failures = scanned.failures.size)
+            _scanStatus.value = _scanStatus.value.copy(
+                running = false,
+                directories = scanned.directories.size,
+                failures = scanned.failures.size + failedSources.size,
+                error = if (failedSources.isNotEmpty()) "部分源跳过：${failedSources.joinToString("；")}" else null,
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             _state.value = previous ?: LibraryState.Idle
@@ -399,10 +424,13 @@ class LibraryRepository(
         runCatching {
             ensureLogin(sourceKey)
             val file = source.getFile(path)
-            runCatching { android.util.Log.i(
-                "ReelixPlay",
-                "getFile($sourceKey:$path) -> rawUrl=${file?.rawUrl?.take(120)} isDir=${file?.isDir}"
-            ) }
+            runCatching {
+                val urlPreview = if (com.reelix.app.data.cloudpan.CloudPanKeys.isCloudPanKey(sourceKey)) "<redacted>" else file?.rawUrl?.take(120)
+                android.util.Log.i(
+                    "ReelixPlay",
+                    "getFile($sourceKey:$path) -> rawUrl=$urlPreview isDir=${file?.isDir} headers=${file?.headers?.keys}"
+                )
+            }
             val f = file ?: return@withContext null
             if (f.rawUrl.isBlank()) {
                 android.util.Log.w("ReelixPlay", "rawUrl 为空，文件名=${f.name}")
@@ -418,7 +446,10 @@ class LibraryRepository(
             } else {
                 f.rawUrl
             }
-            episode.copy(url = playbackUrl)
+            episode.copy(
+                url = playbackUrl,
+                headers = if (f.headers.isEmpty()) episode.headers else f.headers,
+            )
         }.onFailure {
             android.util.Log.e("ReelixPlay", "getFile 异常: ${it.message}", it)
         }.getOrNull()

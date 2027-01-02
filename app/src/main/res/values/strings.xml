@@ -410,6 +410,9 @@
     <string name="settings_library_webdav">WebDAV</string>
     <string name="settings_library_emby">Emby / Jellyfin</string>
     <string name="settings_library_smb">SMB</string>
+    <string name="settings_pan_login_title">扫码登录 115</string>
+    <string name="settings_library_root">选择扫描目录</string>
+    <string name="settings_clear_cache">退出登录并清理</string>
     <string name="settings_smb_host">主机地址 / IP</string>
     <string name="settings_smb_share">共享名</string>
     <string name="settings_smb_path">目录路径</string>
@@ -487,4 +490,5 @@
     <string name="home_setup_refresh">我已填写，刷新开始</string>
     <string name="home_setup_manual">去设置手动填写</string>
     <string name="home_setup_not_configured">暂未检测到有效配置，请先在手机或电脑端点击保存</string>
+    <string name="settings_library_auto_refresh">进入片库自动刷新</string>
 </resources>
